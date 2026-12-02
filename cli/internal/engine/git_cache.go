@@ -33,6 +33,10 @@ func withGitFetchScope(ctx context.Context) context.Context {
 }
 
 func (a *App) gitCacheRepository(ctx context.Context, sourceURL, targetVersion string) (string, func(), error) {
+	return a.gitCacheRepositoryForVersions(ctx, sourceURL, []string{targetVersion})
+}
+
+func (a *App) gitCacheRepositoryForVersions(ctx context.Context, sourceURL string, targetVersions []string) (string, func(), error) {
 	sum := sha256.Sum256([]byte(sourceURL))
 	cacheKey := hex.EncodeToString(sum[:])
 	// Isolate the cache from older ctxpm versions, which use a lock-file
@@ -53,42 +57,87 @@ func (a *App) gitCacheRepository(ctx context.Context, sourceURL, targetVersion s
 		alreadyFetched = scope.fetched[cacheKey]
 		scope.mu.Unlock()
 	}
-	if alreadyFetched && targetVersion != "" {
-		if _, err := runGit(ctx, "-C", cacheRepo, "cat-file", "-e", targetVersion+"^{commit}"); err != nil {
-			alreadyFetched = false
-		}
-	}
+
 	if _, err := os.Stat(filepath.Join(cacheRepo, ".git")); errors.Is(err, os.ErrNotExist) {
 		if _, err := runGit(ctx, "clone", "--filter=blob:none", "--no-checkout", "--quiet", sourceURL, cacheRepo); err != nil {
 			release()
 			return "", nil, err
 		}
+		if scope != nil {
+			scope.mu.Lock()
+			scope.fetched[cacheKey] = true
+			scope.mu.Unlock()
+		}
 	} else if err != nil {
 		release()
 		return "", nil, err
-	} else if !alreadyFetched {
-		if _, err := runGit(ctx, "-C", cacheRepo, "fetch", "--quiet", "--filter=blob:none", "origin"); err != nil {
-			release()
-			return "", nil, err
+	} else {
+		// If every requested version is a pinned commit already present locally,
+		// skip hitting the remote entirely.
+		allPinnedAndPresent := len(targetVersions) > 0
+		missingPinned := false
+		for _, version := range targetVersions {
+			version = strings.TrimSpace(version)
+			if version == "" {
+				allPinnedAndPresent = false
+				continue
+			}
+			if _, err := runGit(ctx, "-C", cacheRepo, "cat-file", "-e", version+"^{commit}"); err != nil {
+				allPinnedAndPresent = false
+				missingPinned = true
+				break
+			}
 		}
-	}
-	if scope != nil {
-		scope.mu.Lock()
-		scope.fetched[cacheKey] = true
-		scope.mu.Unlock()
+		if !allPinnedAndPresent && (!alreadyFetched || missingPinned) {
+			if _, err := runGit(ctx, "-C", cacheRepo, "fetch", "--quiet", "--filter=blob:none", "origin"); err != nil {
+				release()
+				return "", nil, err
+			}
+			if scope != nil {
+				scope.mu.Lock()
+				scope.fetched[cacheKey] = true
+				scope.mu.Unlock()
+			}
+		}
 	}
 	return cacheRepo, release, nil
 }
 
-// Shared clones cannot lazy-fetch blobs omitted by the cache's partial clone.
-// Materialize only the selected path's blobs in the promisor cache before
-// checking it out through a shared clone's object alternates.
+// Materialize the selected path's missing blobs in the promisor cache before
+// extracting them from the cache repository.
 func hydrateGitSourcePath(ctx context.Context, cacheRepo, commit, sourcePath string) error {
-	listing, err := runGit(ctx, "-C", cacheRepo, "ls-tree", "-r", "-z", commit, "--", sourcePath)
+	return hydrateGitSourcePaths(ctx, cacheRepo, commit, []string{sourcePath})
+}
+
+// hydrateGitSourcePaths collects all blobs across the given source paths at
+// commit, checks which ones are missing in one cat-file --batch-check call,
+// and fetches missing blobs in batched promisor fetches.
+func hydrateGitSourcePaths(ctx context.Context, cacheRepo, commit string, sourcePaths []string) error {
+	if len(sourcePaths) == 0 {
+		return nil
+	}
+	cleaned := make([]string, 0, len(sourcePaths))
+	seenPath := make(map[string]bool, len(sourcePaths))
+	for _, p := range sourcePaths {
+		p = filepath.ToSlash(strings.TrimSpace(p))
+		if p == "" {
+			p = "."
+		}
+		if seenPath[p] {
+			continue
+		}
+		seenPath[p] = true
+		cleaned = append(cleaned, p)
+	}
+	args := make([]string, 0, 6+len(cleaned))
+	args = append(args, "-C", cacheRepo, "ls-tree", "-r", "-z", commit, "--")
+	args = append(args, cleaned...)
+	listing, err := runGit(ctx, args...)
 	if err != nil {
-		return fmt.Errorf("list git source path %q: %w", sourcePath, err)
+		return fmt.Errorf("list git source paths %v: %w", cleaned, err)
 	}
 	var blobs []string
+	seenBlob := make(map[string]bool)
 	for _, record := range strings.Split(listing, "\x00") {
 		if record == "" {
 			continue
@@ -96,9 +145,10 @@ func hydrateGitSourcePath(ctx context.Context, cacheRepo, commit, sourcePath str
 		metadata, _, ok := strings.Cut(record, "\t")
 		fields := strings.Fields(metadata)
 		if !ok || len(fields) != 3 {
-			return fmt.Errorf("invalid git tree entry in source path %q", sourcePath)
+			return fmt.Errorf("invalid git tree entry in source paths %v", cleaned)
 		}
-		if fields[1] == "blob" {
+		if fields[1] == "blob" && !seenBlob[fields[2]] {
+			seenBlob[fields[2]] = true
 			blobs = append(blobs, fields[2])
 		}
 	}
@@ -109,29 +159,56 @@ func hydrateGitSourcePath(ctx context.Context, cacheRepo, commit, sourcePath str
 	check.Stdin = strings.NewReader(strings.Join(blobs, "\n") + "\n")
 	output, err := check.Output()
 	if err != nil {
-		return fmt.Errorf("check git source blobs for %q: %w", sourcePath, err)
+		return fmt.Errorf("check git source blobs for %v: %w", cleaned, err)
 	}
 	lines := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
 	if len(lines) != len(blobs) {
-		return fmt.Errorf("git source path %q returned %d blob checks, expected %d", sourcePath, len(lines), len(blobs))
+		return fmt.Errorf("git source paths %v returned %d blob checks, expected %d", cleaned, len(lines), len(blobs))
 	}
+	var missing []string
 	for i, line := range lines {
 		fields := strings.Fields(line)
 		if len(fields) < 2 || fields[0] != blobs[i] {
-			return fmt.Errorf("invalid blob check for git source path %q", sourcePath)
+			return fmt.Errorf("invalid blob check for git source paths %v", cleaned)
 		}
 		if fields[1] == "blob" {
 			continue
 		}
 		if fields[1] != "missing" {
-			return fmt.Errorf("unexpected git object type %q in source path %q", fields[1], sourcePath)
+			return fmt.Errorf("unexpected git object type %q in source paths %v", fields[1], cleaned)
 		}
-		fetch := exec.CommandContext(ctx, "git", "-C", cacheRepo, "cat-file", "blob", blobs[i])
-		fetch.Stdout = io.Discard
-		var stderr bytes.Buffer
-		fetch.Stderr = &stderr
-		if err := fetch.Run(); err != nil {
-			return fmt.Errorf("fetch git source blob for %q: %w: %s", sourcePath, err, strings.TrimSpace(stderr.String()))
+		missing = append(missing, blobs[i])
+	}
+	return hydrateGitBlobs(ctx, cacheRepo, missing)
+}
+
+func hydrateGitBlobs(ctx context.Context, cacheRepo string, missing []string) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	const batchSize = 256
+	for start := 0; start < len(missing); start += batchSize {
+		end := start + batchSize
+		if end > len(missing) {
+			end = len(missing)
+		}
+		chunk := missing[start:end]
+
+		cmd := exec.CommandContext(ctx, "git", "-C", cacheRepo,
+			"fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "--stdin", "origin")
+		cmd.Stdin = strings.NewReader(strings.Join(chunk, "\n") + "\n")
+		if _, err := cmd.CombinedOutput(); err == nil {
+			continue
+		}
+		// Fallback for remotes that disallow direct blob-OID wants.
+		for _, oid := range chunk {
+			fetch := exec.CommandContext(ctx, "git", "-C", cacheRepo, "cat-file", "blob", oid)
+			fetch.Stdout = io.Discard
+			var stderr bytes.Buffer
+			fetch.Stderr = &stderr
+			if err := fetch.Run(); err != nil {
+				return fmt.Errorf("fetch git blob %s: %w: %s", oid, err, strings.TrimSpace(stderr.String()))
+			}
 		}
 	}
 	return nil

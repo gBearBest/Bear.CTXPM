@@ -3,6 +3,7 @@ package engine
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -13,12 +14,72 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gBearBest/Bear.CTXPM/cli/internal/manifest"
 )
+
+type preResolvedKey struct{}
+
+type preResolvedEntry struct {
+	resource *resolvedResource
+	err      error
+}
+
+type preResolvedStore struct {
+	mu    sync.Mutex
+	items map[string]preResolvedEntry
+}
+
+func newPreResolvedStore() *preResolvedStore {
+	return &preResolvedStore{items: make(map[string]preResolvedEntry)}
+}
+
+func withPreResolvedStore(ctx context.Context, store *preResolvedStore) context.Context {
+	return context.WithValue(ctx, preResolvedKey{}, store)
+}
+
+func preResolvedCacheKey(name, expectedVersion string) string {
+	return name + "\x00" + strings.TrimSpace(expectedVersion)
+}
+
+func (s *preResolvedStore) Put(name, expectedVersion string, res *resolvedResource, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := preResolvedCacheKey(name, expectedVersion)
+	if prev, ok := s.items[key]; ok && prev.resource != nil {
+		prev.resource.Close()
+	}
+	s.items[key] = preResolvedEntry{resource: res, err: err}
+}
+
+func (s *preResolvedStore) Take(name, expectedVersion string) (*resolvedResource, error, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := preResolvedCacheKey(name, expectedVersion)
+	entry, ok := s.items[key]
+	if !ok {
+		return nil, nil, false
+	}
+	delete(s.items, key)
+	return entry.resource, entry.err, true
+}
+
+func (s *preResolvedStore) CloseAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, entry := range s.items {
+		if entry.resource != nil {
+			entry.resource.Close()
+		}
+		delete(s.items, k)
+	}
+}
 
 type resolveOptions struct {
 	VersionOverride    string
@@ -41,6 +102,15 @@ func (a *App) resolveResource(ctx context.Context, resource manifest.Resource, o
 	if resource.Source == nil {
 		return nil, fmt.Errorf("resource %q has no source", resource.Name)
 	}
+	if store, _ := ctx.Value(preResolvedKey{}).(*preResolvedStore); store != nil {
+		expected := strings.TrimSpace(opts.VersionOverride)
+		if expected == "" && opts.UseRecordedVersion {
+			expected = strings.TrimSpace(resource.Version)
+		}
+		if res, err, ok := store.Take(resource.Name, expected); ok {
+			return res, err
+		}
+	}
 	switch resource.Source.NormalizedType() {
 	case "git":
 		return a.resolveGitResource(ctx, resource, opts)
@@ -51,6 +121,71 @@ func (a *App) resolveResource(ctx context.Context, resource manifest.Resource, o
 	default:
 		return nil, fmt.Errorf("resource %q has unsupported source type %q", resource.Name, resource.Source.Type)
 	}
+}
+
+func resolveGitCommit(ctx context.Context, cacheRepo string, resource manifest.Resource, targetVersion string) (string, error) {
+	commit := strings.TrimSpace(targetVersion)
+	if commit != "" {
+		return commit, nil
+	}
+	ref := "refs/remotes/origin/HEAD^{commit}"
+	if branch := strings.TrimSpace(resource.Source.Ref); branch != "" {
+		ref = "refs/remotes/origin/" + branch + "^{commit}"
+	}
+	commit, err := runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", ref)
+	if err != nil && strings.TrimSpace(resource.Source.Ref) != "" {
+		commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", strings.TrimSpace(resource.Source.Ref)+"^{commit}")
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(commit), nil
+}
+
+func extractResolvedGitResource(ctx context.Context, cacheRepo, commit string, resource manifest.Resource, githubVersion string, isGitHub bool) (*resolvedResource, error) {
+	tmpDir, err := os.MkdirTemp("", "ctxpm-git-*")
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+
+	repoDir := filepath.Join(tmpDir, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err := extractGitTreePath(ctx, cacheRepo, commit, resource.Source.Path, repoDir); err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	localPath := filepath.Join(repoDir, filepath.FromSlash(resource.Source.Path))
+	if err := validateResolvedResource(localPath, resource); err != nil {
+		cleanup()
+		return nil, err
+	}
+	version := githubVersion
+	if !isGitHub {
+		logPath := strings.TrimSpace(resource.Source.Path)
+		if logPath == "" {
+			logPath = "."
+		}
+		version, err = runGit(ctx, "-C", cacheRepo, "log", "-1", "--format=%H", commit, "--", logPath)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		version = strings.TrimSpace(version)
+	}
+	if version == "" {
+		cleanup()
+		return nil, fmt.Errorf("could not resolve latest git revision for %s", resource.Source.Path)
+	}
+	return &resolvedResource{
+		LocalPath: localPath,
+		Version:   version,
+		cleanup:   cleanup,
+	}, nil
 }
 
 func (a *App) resolveGitResource(ctx context.Context, resource manifest.Resource, opts resolveOptions) (*resolvedResource, error) {
@@ -67,87 +202,164 @@ func (a *App) resolveGitResource(ctx context.Context, resource manifest.Resource
 			return nil, err
 		}
 	}
-	tmpDir, err := os.MkdirTemp("", "ctxpm-git-*")
-	if err != nil {
-		return nil, err
-	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
 
 	cacheRepo, releaseCache, err := a.gitCacheRepository(ctx, resource.Source.URL, targetVersion)
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
 	defer releaseCache()
-	commit := targetVersion
-	if commit == "" {
-		ref := "refs/remotes/origin/HEAD^{commit}"
-		if branch := strings.TrimSpace(resource.Source.Ref); branch != "" {
-			ref = "refs/remotes/origin/" + branch + "^{commit}"
-		}
-		commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", ref)
-		if err != nil && strings.TrimSpace(resource.Source.Ref) != "" {
-			commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", strings.TrimSpace(resource.Source.Ref)+"^{commit}")
-		}
-		if err != nil {
-			cleanup()
-			return nil, err
-		}
-		commit = strings.TrimSpace(commit)
+
+	commit, err := resolveGitCommit(ctx, cacheRepo, resource, targetVersion)
+	if err != nil {
+		return nil, err
 	}
 	if err := hydrateGitSourcePath(ctx, cacheRepo, commit, resource.Source.Path); err != nil {
-		cleanup()
 		return nil, err
 	}
-	repoDir := filepath.Join(tmpDir, "repo")
-	// A shared clone reuses the persistent cache's Git objects while leaving
-	// sparse-checkout settings isolated to this resolution.
-	if _, err := runGit(ctx, "clone", "--shared", "--no-checkout", "--quiet", cacheRepo, repoDir); err != nil {
-		cleanup()
-		return nil, err
-	}
+	return extractResolvedGitResource(ctx, cacheRepo, commit, resource, githubVersion, isGitHub)
+}
 
-	// Configure sparse-checkout to only extract the needed path
-	sourcePath := filepath.FromSlash(resource.Source.Path)
-	if _, err := runGit(ctx, "-C", repoDir, "sparse-checkout", "init", "--cone"); err != nil {
-		cleanup()
-		return nil, err
-	}
-	if _, err := runGit(ctx, "-C", repoDir, "sparse-checkout", "set", sourcePath); err != nil {
-		cleanup()
-		return nil, err
-	}
+type gitTreeEntry struct {
+	mode string
+	oid  string
+	path string
+}
 
-	// Checkout only the sparse paths. Resolve the commit in the cache first;
-	// a clone's local branch may lag behind the cache's remote branch.
-	if _, err := runGit(ctx, "-C", repoDir, "checkout", "--quiet", commit); err != nil {
-		cleanup()
-		return nil, err
+// extractGitTreePath extracts all blobs under sourcePath at commit directly from
+// cacheRepo using git ls-tree + git cat-file --batch. Unlike git archive, this
+// ignores .gitattributes export-ignore/export-subst rules and avoids mutating
+// the cache repository or creating temporary shared clones.
+func extractGitTreePath(ctx context.Context, cacheRepo, commit, sourcePath, destDir string) error {
+	slashPath := filepath.ToSlash(strings.TrimSpace(sourcePath))
+	if slashPath == "" {
+		slashPath = "."
 	}
-
-	localPath := filepath.Join(repoDir, filepath.FromSlash(resource.Source.Path))
-	if err := validateResolvedResource(localPath, resource); err != nil {
-		cleanup()
-		return nil, err
+	listing, err := runGit(ctx, "-C", cacheRepo, "ls-tree", "-r", "-z", commit, "--", slashPath)
+	if err != nil {
+		return fmt.Errorf("list git tree %q: %w", slashPath, err)
 	}
-	version := githubVersion
-	if !isGitHub {
-		version, err = runGit(ctx, "-C", repoDir, "log", "-1", "--format=%H", "HEAD", "--", resource.Source.Path)
-		if err != nil {
-			cleanup()
-			return nil, err
+	var entries []gitTreeEntry
+	for _, record := range strings.Split(listing, "\x00") {
+		if record == "" {
+			continue
 		}
-		version = strings.TrimSpace(version)
+		metadata, entryPath, ok := strings.Cut(record, "\t")
+		fields := strings.Fields(metadata)
+		if !ok || len(fields) != 3 {
+			return fmt.Errorf("invalid git tree entry in %q", slashPath)
+		}
+		if fields[1] != "blob" {
+			continue
+		}
+		entries = append(entries, gitTreeEntry{
+			mode: fields[0],
+			oid:  fields[2],
+			path: entryPath,
+		})
 	}
-	if version == "" {
-		cleanup()
-		return nil, fmt.Errorf("could not resolve latest git revision for %s", resource.Source.Path)
+	if len(entries) == 0 {
+		return fmt.Errorf("git source path %q was not found at commit %s", slashPath, commit)
 	}
-	return &resolvedResource{
-		LocalPath: localPath,
-		Version:   version,
-		cleanup:   cleanup,
-	}, nil
+
+	var stdinBuf strings.Builder
+	for _, entry := range entries {
+		stdinBuf.WriteString(entry.oid)
+		stdinBuf.WriteByte('\n')
+	}
+
+	cmd := exec.CommandContext(ctx, "git", "-C", cacheRepo, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(stdinBuf.String())
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	extractErr := extractGitBatchBlobs(stdout, entries, destDir)
+	if extractErr != nil {
+		_, _ = io.Copy(io.Discard, stdout)
+		_ = cmd.Wait()
+		return extractErr
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("git cat-file --batch for %q failed: %w: %s", slashPath, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func extractGitBatchBlobs(r io.Reader, entries []gitTreeEntry, destDir string) error {
+	reader := bufio.NewReaderSize(r, 64*1024)
+	for _, entry := range entries {
+		headerLine, err := reader.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("read git blob header for %q: %w", entry.path, err)
+		}
+		fields := strings.Fields(headerLine)
+		if len(fields) != 3 || fields[0] != entry.oid || fields[1] != "blob" {
+			return fmt.Errorf("unexpected git cat-file header %q for %q", strings.TrimSpace(headerLine), entry.path)
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 {
+			return fmt.Errorf("invalid git blob size %q for %q", fields[2], entry.path)
+		}
+
+		target, err := secureArchivePath(destDir, entry.path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+
+		switch entry.mode {
+		case "120000":
+			linkBytes := make([]byte, size)
+			if _, err := io.ReadFull(reader, linkBytes); err != nil {
+				return fmt.Errorf("read git symlink %q: %w", entry.path, err)
+			}
+			linkTarget := string(linkBytes)
+			if filepath.IsAbs(linkTarget) {
+				return fmt.Errorf("git symlink %q has absolute target %q", entry.path, linkTarget)
+			}
+			resolvedLink := filepath.Join(filepath.Dir(entry.path), linkTarget)
+			if _, err := secureArchivePath(destDir, resolvedLink); err != nil {
+				return fmt.Errorf("git symlink %q escapes extraction root: %w", entry.path, err)
+			}
+			_ = os.Remove(target)
+			if err := os.Symlink(linkTarget, target); err != nil {
+				return err
+			}
+		default:
+			perm := os.FileMode(0o644)
+			if entry.mode == "100755" {
+				perm = 0o755
+			}
+			output, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+			if err != nil {
+				return err
+			}
+			if _, err := io.CopyN(output, reader, size); err != nil {
+				_ = output.Close()
+				return fmt.Errorf("write git blob %q: %w", entry.path, err)
+			}
+			if err := output.Close(); err != nil {
+				return err
+			}
+		}
+
+		trail, err := reader.ReadByte()
+		if err != nil {
+			return fmt.Errorf("read trailing newline after %q: %w", entry.path, err)
+		}
+		if trail != '\n' {
+			return fmt.Errorf("expected trailing newline after %q, got %q", entry.path, trail)
+		}
+	}
+	return nil
 }
 
 func (a *App) resolveURLResource(ctx context.Context, resource manifest.Resource, opts resolveOptions) (*resolvedResource, error) {

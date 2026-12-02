@@ -677,6 +677,12 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	ctxpmReleaseTarget := ""
 	completedTrees := map[string]bool{}
 	allResources := append(append([]manifest.Resource(nil), m.Dependencies...), m.Packages...)
+	if !opts.DryRun {
+		if preStore := a.preResolvePendingGitDependencies(ctx, m.Dependencies, opts, allResources, installState); preStore != nil {
+			defer preStore.CloseAll()
+			ctx = withPreResolvedStore(ctx, preStore)
+		}
+	}
 	for i := range m.Dependencies {
 		dep := &m.Dependencies[i]
 		if completedTrees[dep.Name] {
@@ -925,6 +931,145 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 		warnings = entrypointCommitGuidance(a.Root, m)
 	}
 	return &InstallResult{Status: ternary(opts.DryRun, "dry_run", "applied"), Actions: actions, Warnings: warnings}, nil
+}
+
+const maxGitInstallConcurrency = 4
+
+func (a *App) preResolvePendingGitDependencies(ctx context.Context, deps []manifest.Resource, opts InstallOptions, allResources []manifest.Resource, state installState) *preResolvedStore {
+	type gitRepoGroup struct {
+		url  string
+		deps []manifest.Resource
+	}
+	groupsByURL := make(map[string]*gitRepoGroup)
+	var groupOrder []string
+
+	for _, dep := range deps {
+		if opts.SkipDependencies[dep.Name] {
+			continue
+		}
+		if dep.Name == "ctxpm" && (opts.SkipCtxpmRelease || opts.BundledCtxpmRelease || isCtxpmReleaseVersion(dep.Version)) {
+			continue
+		}
+		if opts.Type != "" && dep.Type != opts.Type {
+			continue
+		}
+		if opts.Only != "" && dep.Name != opts.Only {
+			continue
+		}
+		if dep.Source == nil || dep.Source.NormalizedType() != "git" {
+			continue
+		}
+		if !opts.Force && overlayDependencyIsCurrent(a.Root, dep, allResources, state.Dependencies[dep.Name]) {
+			continue
+		}
+		group, ok := groupsByURL[dep.Source.URL]
+		if !ok {
+			group = &gitRepoGroup{url: dep.Source.URL}
+			groupsByURL[dep.Source.URL] = group
+			groupOrder = append(groupOrder, dep.Source.URL)
+		}
+		group.deps = append(group.deps, dep)
+	}
+	if len(groupOrder) == 0 {
+		return nil
+	}
+
+	store := newPreResolvedStore()
+	sem := make(chan struct{}, maxGitInstallConcurrency)
+	var wg sync.WaitGroup
+
+	for _, repoURL := range groupOrder {
+		group := groupsByURL[repoURL]
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(g *gitRepoGroup) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			a.preResolveGitRepoGroup(ctx, g.url, g.deps, store)
+		}(group)
+	}
+	wg.Wait()
+	return store
+}
+
+func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps []manifest.Resource, store *preResolvedStore) {
+	type pendingItem struct {
+		dep             manifest.Resource
+		expectedVersion string
+		githubVersion   string
+		isGitHub        bool
+	}
+	items := make([]pendingItem, 0, len(deps))
+	targetVersions := make([]string, 0, len(deps))
+	for _, dep := range deps {
+		expected := strings.TrimSpace(dep.Version)
+		item := pendingItem{
+			dep:             dep,
+			expectedVersion: expected,
+		}
+		if expected == "" {
+			ghVer, isGH, err := a.resolveGitHubVersion(ctx, dep)
+			if err != nil {
+				store.Put(dep.Name, expected, nil, err)
+				continue
+			}
+			item.githubVersion = ghVer
+			item.isGitHub = isGH
+		}
+		items = append(items, item)
+		targetVersions = append(targetVersions, expected)
+	}
+	if len(items) == 0 {
+		return
+	}
+
+	cacheRepo, releaseCache, err := a.gitCacheRepositoryForVersions(ctx, repoURL, targetVersions)
+	if err != nil {
+		for _, item := range items {
+			store.Put(item.dep.Name, item.expectedVersion, nil, err)
+		}
+		return
+	}
+	defer releaseCache()
+
+	type commitBucket struct {
+		commit string
+		items  []pendingItem
+	}
+	bucketsByCommit := make(map[string]*commitBucket)
+	var commitOrder []string
+	for _, item := range items {
+		commit, err := resolveGitCommit(ctx, cacheRepo, item.dep, item.expectedVersion)
+		if err != nil {
+			store.Put(item.dep.Name, item.expectedVersion, nil, err)
+			continue
+		}
+		bucket, ok := bucketsByCommit[commit]
+		if !ok {
+			bucket = &commitBucket{commit: commit}
+			bucketsByCommit[commit] = bucket
+			commitOrder = append(commitOrder, commit)
+		}
+		bucket.items = append(bucket.items, item)
+	}
+
+	for _, commit := range commitOrder {
+		bucket := bucketsByCommit[commit]
+		paths := make([]string, 0, len(bucket.items))
+		for _, item := range bucket.items {
+			paths = append(paths, item.dep.Source.Path)
+		}
+		if err := hydrateGitSourcePaths(ctx, cacheRepo, commit, paths); err != nil {
+			for _, item := range bucket.items {
+				store.Put(item.dep.Name, item.expectedVersion, nil, err)
+			}
+			continue
+		}
+		for _, item := range bucket.items {
+			res, err := extractResolvedGitResource(ctx, cacheRepo, commit, item.dep, item.githubVersion, item.isGitHub)
+			store.Put(item.dep.Name, item.expectedVersion, res, err)
+		}
+	}
 }
 
 func shouldSyncEntrypointFromActiveCLI(m *manifest.Manifest, currentVersion string, bundledRelease bool, pendingRelease string) bool {
