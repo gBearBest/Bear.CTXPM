@@ -62,6 +62,7 @@ ctxpm add <source-url> --type <type> [options]
 | `--ref` | Override git ref (branch, tag, or commit SHA). |
 | `--entry` | Entry filename relative to the resource root. |
 | `--file` | Relative file path for multi-file URL resources; repeat to add more files. |
+| `--normalize-url` | Rewrite local `~/.ssh/config` host aliases to their resolved canonical `HostName`. |
 | `--dry-run` | Resolve and report without writing files. |
 | `--json` | Emit JSON output. |
 
@@ -95,7 +96,7 @@ Safe, read-only. Run any time to inspect managed resources.
 
 ## validate
 
-Validate `ctxpm.yaml` structure and verify that all declared local paths, entry files, and compatibility symlinks exist on disk.
+Validate `ctxpm.yaml` structure and verify that all declared local paths, entry files, and compatibility symlinks exist on disk. Also warns if Git dependency URLs use machine-local `~/.ssh/config` host aliases.
 
 ```
 ctxpm validate [--json]
@@ -107,7 +108,7 @@ Safe, read-only. Run after manual edits to `ctxpm.yaml` or after filesystem chan
 
 ## install
 
-Install all dependencies declared in `ctxpm.yaml`, then repair compatibility symlinks. Installation uses each dependency's recorded `version` as a lock: it does not check for or select newer upstream content. For the registered `ctxpm` dependency, install the exact Release tag recorded in the manifest and restore its CLI, complete embedded skill snapshot, and entrypoint template.
+Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Installation uses each dependency's recorded `version` as a lock: it does not check for or select newer upstream content. For the registered `ctxpm` dependency, install the exact Release tag recorded in the manifest and restore its CLI, complete embedded skill snapshot, and entrypoint template.
 
 ```
 ctxpm install [--type <type>] [--only <name>] [--force] [--dry-run] [--json]
@@ -139,16 +140,16 @@ A clone does not carry ctxpm's repository-local hook configuration, so run `ctxp
 
 Commit `.ctxpm/AGENTS.md` and the root entrypoint symlinks along with `ctxpm.yaml`. On systems that check out Git symlinks as plain files (for example, Windows with `core.symlinks=false`), an agent cannot read the shared instructions through those files. Enable symlink support and the necessary OS permissions, then check out the repository again; use `ctxpm doctor` to inspect the result. Existing projects may need to remove old entrypoint ignore rules and commit their links. A project locked to an older ctxpm release may retain the older behavior until upgraded.
 
-The command also checks the managed root entrypoint topology: `.ctxpm/AGENTS.md` is the single source of truth and root-level entrypoint filenames (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, etc.) are symlinks. Safe, read-only. Run to diagnose drift before `ctxpm install`.
+The command also checks the managed root entrypoint topology (`.ctxpm/AGENTS.md` is the single source of truth and root-level entrypoint filenames such as `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` are symlinks) and flags any dangling or orphaned compatibility symlinks pointing into `.ctxpm/`. Safe, read-only. Run to diagnose drift before `ctxpm install`.
 
 ---
 
 ## detect
 
-Scan the project for AI resource files (skills, rules, prompts, memories, MCP configs) that exist outside of `.ctxpm/` and are not registered in `ctxpm.yaml`.
+Scan the project for AI resource files (skills, rules, prompts, memories, MCP configs) that exist outside of `.ctxpm/` and are not registered in `ctxpm.yaml`. When `--agent <profile>` is supplied, also verifies agent enrollment (`agent_not_enrolled` -> `ctxpm init --agent <profile>`) and whether local dependencies/compatibility links are synced (`install_required` -> `ctxpm install`). For an already-enrolled agent, `detect` silently and automatically creates missing compatibility symlinks whose `.ctxpm/` targets already exist locally when doing so does not modify or dirty user version control (i.e. gitignored in a Git repository, or outside Git).
 
 ```
-ctxpm detect [--json]
+ctxpm detect [--agent <profile>] [--json]
 ```
 
 Safe, read-only. Run on a shorter cadence than `check-updates`. After reviewing the output, use `migrate` (with user confirmation) to bring detected resources under ctxpm management. In a conversational workflow, do not narrate a no-candidate result; continue the user's current request.
