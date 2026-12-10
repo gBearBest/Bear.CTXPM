@@ -167,6 +167,7 @@ func runAdd(app *engine.App, args []string) error {
 	entry := fs.String("entry", "", "Entry filename relative to the resource root")
 	var files stringListFlag
 	fs.Var(&files, "file", "Relative file path for multi-file URL resources; repeat to add more files")
+	normalizeURL := fs.Bool("normalize-url", false, "Rewrite local ~/.ssh/config host aliases to their resolved canonical HostName")
 	jsonOutput := fs.Bool("json", false, "Emit JSON output")
 	dryRun := fs.Bool("dry-run", false, "Resolve and report without changing files")
 	if err := fs.Parse(args); err != nil {
@@ -187,18 +188,19 @@ func runAdd(app *engine.App, args []string) error {
 	}
 
 	result, err := app.Add(context.Background(), engine.AddOptions{
-		SourceURL:  fs.Arg(0),
-		Type:       *resourceType,
-		Name:       *name,
-		Layout:     *layout,
-		SourceType: *sourceType,
-		SourcePath: *sourcePath,
-		TargetPath: *targetPath,
-		Ref:        *ref,
-		Entry:      *entry,
-		Files:      append([]string(nil), files...),
-		DryRun:     *dryRun,
-		Progress:   progress,
+		SourceURL:    fs.Arg(0),
+		Type:         *resourceType,
+		Name:         *name,
+		Layout:       *layout,
+		SourceType:   *sourceType,
+		SourcePath:   *sourcePath,
+		TargetPath:   *targetPath,
+		Ref:          *ref,
+		Entry:        *entry,
+		Files:        append([]string(nil), files...),
+		NormalizeURL: *normalizeURL,
+		DryRun:       *dryRun,
+		Progress:     progress,
 	})
 	if err != nil {
 		return err

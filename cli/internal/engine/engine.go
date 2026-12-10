@@ -322,28 +322,40 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 }
 
 type AddOptions struct {
-	SourceURL  string
-	Type       string
-	Name       string
-	Layout     string
-	SourceType string
-	SourcePath string
-	TargetPath string
-	Ref        string
-	Entry      string
-	Files      []string
-	DryRun     bool
-	Progress   func(ProgressEvent)
+	SourceURL    string
+	Type         string
+	Name         string
+	Layout       string
+	SourceType   string
+	SourcePath   string
+	TargetPath   string
+	Ref          string
+	Entry        string
+	Files        []string
+	NormalizeURL bool
+	DryRun       bool
+	Progress     func(ProgressEvent)
 }
 
 type AddResult struct {
 	Status       string            `json:"status"`
 	ManifestPath string            `json:"manifest_path"`
 	Resource     manifest.Resource `json:"resource"`
+	Warnings     []string          `json:"warnings,omitempty"`
 }
 
 func (r AddResult) Text() string {
-	return fmt.Sprintf("Add status: %s\n- %s [%s] %s\n", r.Status, r.Resource.Name, r.Resource.Source.Type, r.Resource.Path)
+	lines := []string{
+		fmt.Sprintf("Add status: %s", r.Status),
+		fmt.Sprintf("- %s [%s] %s", r.Resource.Name, r.Resource.Source.Type, r.Resource.Path),
+	}
+	if len(r.Warnings) > 0 {
+		lines = append(lines, "Warnings:")
+		for _, warning := range r.Warnings {
+			lines = append(lines, "- "+warning)
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
@@ -378,6 +390,7 @@ func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	warnings := applyAddSSHPortability(ctx, &detected.Resource, opts.NormalizeURL)
 	if m.Version == manifest.GroupedManifestVersion {
 		if err := manifest.CheckDerivedPath(detected.Resource, "dependency"); err != nil {
 			return nil, err
@@ -418,7 +431,27 @@ func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
 		Status:       ternary(opts.DryRun, "dry_run", "added"),
 		ManifestPath: manifestPath,
 		Resource:     detected.Resource,
+		Warnings:     warnings,
 	}, nil
+}
+
+func applyAddSSHPortability(ctx context.Context, resource *manifest.Resource, normalizeURL bool) []string {
+	if resource == nil || resource.Source == nil || resource.Source.NormalizedType() != "git" {
+		return nil
+	}
+	portability := source.CheckSSHURLPortability(ctx, resource.Source.URL)
+	if normalizeURL && portability.NormalizedSSHURL != "" {
+		resource.Source.URL = portability.NormalizedSSHURL
+		portability = source.CheckSSHURLPortability(ctx, resource.Source.URL)
+	}
+	if !portability.NonPortable {
+		return nil
+	}
+	warning := portability.Warning
+	if !normalizeURL && portability.NormalizedSSHURL != "" {
+		warning += "; rerun with --normalize-url to rewrite it automatically"
+	}
+	return []string{warning}
 }
 
 type ResourceListItem struct {
@@ -500,17 +533,29 @@ func (a *App) List(opts ListOptions) (*ListResult, error) {
 }
 
 type ValidateResult struct {
-	OK     bool     `json:"ok"`
-	Issues []string `json:"issues"`
+	OK       bool     `json:"ok"`
+	Issues   []string `json:"issues"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (r ValidateResult) Text() string {
-	if r.OK {
+	if r.OK && len(r.Warnings) == 0 {
 		return "Validation succeeded.\n"
 	}
-	lines := []string{"Validation failed:"}
-	for _, issue := range r.Issues {
-		lines = append(lines, "- "+issue)
+	var lines []string
+	if r.OK {
+		lines = append(lines, "Validation succeeded with warnings:")
+	} else {
+		lines = append(lines, "Validation failed:")
+		for _, issue := range r.Issues {
+			lines = append(lines, "- "+issue)
+		}
+	}
+	if len(r.Warnings) > 0 {
+		lines = append(lines, "Warnings:")
+		for _, warning := range r.Warnings {
+			lines = append(lines, "- "+warning)
+		}
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -521,11 +566,17 @@ func (a *App) Validate() (*ValidateResult, error) {
 		return nil, err
 	}
 	issues := []string{}
+	warnings := []string{}
 	if err := m.Validate(); err != nil {
 		issues = append(issues, err.Error())
 	}
 	issues = append(issues, validateManagedEntrypoints(a.Root, m)...)
 	for _, dep := range m.Dependencies {
+		if dep.Source != nil && dep.Source.NormalizedType() == "git" {
+			if portability := source.CheckSSHURLPortability(context.Background(), dep.Source.URL); portability.NonPortable {
+				warnings = append(warnings, fmt.Sprintf("dependency %q: %s", dep.Name, portability.Warning))
+			}
+		}
 		abs := filepath.Join(a.Root, filepath.FromSlash(dep.Path))
 		if err := validateResolvedResource(abs, dep); err != nil {
 			issues = append(issues, err.Error())
@@ -551,7 +602,7 @@ func (a *App) Validate() (*ValidateResult, error) {
 			}
 		}
 	}
-	return &ValidateResult{OK: len(issues) == 0, Issues: issues}, nil
+	return &ValidateResult{OK: len(issues) == 0, Issues: issues, Warnings: dedupe(warnings)}, nil
 }
 
 type InstallOptions struct {
@@ -596,14 +647,23 @@ type InstallAction struct {
 }
 
 type InstallResult struct {
-	Status   string          `json:"status"`
-	Actions  []InstallAction `json:"actions"`
-	Warnings []string        `json:"warnings,omitempty"`
+	Status       string          `json:"status"`
+	Actions      []InstallAction `json:"actions"`
+	RemovedLinks []string        `json:"removed_links,omitempty"`
+	Warnings     []string        `json:"warnings,omitempty"`
 }
 
 func (r InstallResult) Text() string {
 	lines := []string{"Install status: " + r.Status}
 	for _, item := range r.Actions {
+		if item.Kind == "link" && item.Status == "removed_stale_link" {
+			lines = append(lines, "- removed stale link: "+item.Name)
+			continue
+		}
+		if item.Kind == "link" && item.Status == "would_remove_stale_link" {
+			lines = append(lines, "- would remove stale link: "+item.Name)
+			continue
+		}
 		line := fmt.Sprintf("- %s [%s]", item.Name, item.Status)
 		if item.Kind != "" {
 			line += " kind=" + item.Kind
@@ -926,11 +986,31 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 			actions = append(actions, InstallAction{Kind: "hook", Name: "git hooks", Status: status})
 		}
 	}
+	var removedLinks []string
+	if opts.Only == "" {
+		skippedDeclared := map[string]bool{}
+		for _, dep := range m.Dependencies {
+			if opts.SkipDependencies[dep.Name] || (dep.Name == "ctxpm" && opts.SkipCtxpmRelease) {
+				for _, compat := range manifest.DerivedCompatibilityPaths(m.Agents, dep) {
+					skippedDeclared[compat] = true
+				}
+			}
+		}
+		pruned, err := pruneStaleCtxpmLinks(a.Root, m, opts.Type, opts.DryRun, skippedDeclared)
+		if err != nil {
+			return nil, err
+		}
+		removedLinks = pruned
+		actionStatus := ternary(opts.DryRun, "would_remove_stale_link", "removed_stale_link")
+		for _, link := range pruned {
+			actions = append(actions, InstallAction{Kind: "link", Name: link, Status: actionStatus})
+		}
+	}
 	var warnings []string
 	if !opts.DryRun {
 		warnings = entrypointCommitGuidance(a.Root, m)
 	}
-	return &InstallResult{Status: ternary(opts.DryRun, "dry_run", "applied"), Actions: actions, Warnings: warnings}, nil
+	return &InstallResult{Status: ternary(opts.DryRun, "dry_run", "applied"), Actions: actions, RemovedLinks: removedLinks, Warnings: warnings}, nil
 }
 
 const maxGitInstallConcurrency = 4
@@ -1680,14 +1760,17 @@ type DetectOptions struct {
 }
 
 type AgentEnrollmentStatus struct {
-	Agent           string   `json:"agent"`
-	Enrolled        bool     `json:"enrolled"`
-	EntrypointOK    bool     `json:"entrypoint_ok"`
-	CompatibilityOK bool     `json:"compatibility_ok"`
-	MissingLinks    []string `json:"missing_links,omitempty"`
-	Suggestion      string   `json:"suggestion,omitempty"`
-	Recognized      bool     `json:"recognized"`
-	Warning         string   `json:"warning,omitempty"`
+	Agent            string   `json:"agent"`
+	Enrolled         bool     `json:"enrolled"`
+	EntrypointOK     bool     `json:"entrypoint_ok"`
+	ResourcesOK      bool     `json:"resources_ok"`
+	CompatibilityOK  bool     `json:"compatibility_ok"`
+	MissingResources []string `json:"missing_resources,omitempty"`
+	MissingLinks     []string `json:"missing_links,omitempty"`
+	AutoCreatedLinks []string `json:"auto_created_links,omitempty"`
+	Suggestion       string   `json:"suggestion,omitempty"`
+	Recognized       bool     `json:"recognized"`
+	Warning          string   `json:"warning,omitempty"`
 }
 
 type DetectResult struct {
@@ -1719,12 +1802,24 @@ func (r DetectResult) Text() string {
 	}
 	if r.AgentEnrollment != nil {
 		e := r.AgentEnrollment
-		if !e.Enrolled || !e.EntrypointOK || !e.CompatibilityOK {
+		switch {
+		case !e.Enrolled || !e.EntrypointOK:
 			lines = append(lines, fmt.Sprintf("Agent %q is not fully enrolled; run: %s", e.Agent, e.Suggestion))
+			for _, res := range e.MissingResources {
+				lines = append(lines, "  missing resource: "+res)
+			}
 			for _, link := range e.MissingLinks {
 				lines = append(lines, "  missing compatibility link: "+link)
 			}
-		} else {
+		case !e.ResourcesOK || !e.CompatibilityOK:
+			lines = append(lines, fmt.Sprintf("Agent %q is enrolled, but local install is out of sync; run: %s", e.Agent, e.Suggestion))
+			for _, res := range e.MissingResources {
+				lines = append(lines, "  missing resource: "+res)
+			}
+			for _, link := range e.MissingLinks {
+				lines = append(lines, "  missing compatibility link: "+link)
+			}
+		default:
 			lines = append(lines, fmt.Sprintf("Agent %q: enrolled, entrypoint and compatibility links OK", e.Agent))
 		}
 		if e.Warning != "" {
@@ -1756,44 +1851,64 @@ func checkAgentEnrollment(root, agent string, m *manifest.Manifest) *AgentEnroll
 		aliasAbs := filepath.Join(root, entrypointFile)
 		relTarget, relErr := filepath.Rel(filepath.Dir(aliasAbs), sourceAbs)
 		if relErr == nil {
-			if current, err := os.Readlink(aliasAbs); err == nil && current == relTarget {
+			if current, err := os.Readlink(aliasAbs); err == nil && filepath.ToSlash(current) == filepath.ToSlash(relTarget) {
 				entrypointOK = true
 			}
 		}
 	}
 
+	var missingResources []string
 	var missingLinks []string
-	for _, dep := range m.Dependencies {
-		for _, compat := range manifest.DerivedCompatibilityPaths([]string{canonical}, dep) {
+	var autoCreatedLinks []string
+	gitChecked := false
+	inGitRepo := false
+	for _, res := range append(append([]manifest.Resource(nil), m.Dependencies...), m.Packages...) {
+		resErr := validateResolvedResource(filepath.Join(root, filepath.FromSlash(res.Path)), res)
+		if resErr != nil {
+			missingResources = append(missingResources, res.Path)
+		}
+		for _, compat := range manifest.DerivedCompatibilityPaths([]string{canonical}, res) {
 			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(compat))); err != nil {
+				if enrolled && entrypointOK && resErr == nil && errors.Is(err, os.ErrNotExist) {
+					if !gitChecked {
+						inGitRepo = isInsideGitWorkTree(root)
+						gitChecked = true
+					}
+					if canAutoCreateCompatLink(root, compat, inGitRepo) && tryAutoCreateCompatLink(root, compat, res.Path) {
+						autoCreatedLinks = append(autoCreatedLinks, compat)
+						continue
+					}
+				}
 				missingLinks = append(missingLinks, compat)
 			}
 		}
 	}
-	for _, pkg := range m.Packages {
-		for _, compat := range manifest.DerivedCompatibilityPaths([]string{canonical}, pkg) {
-			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(compat))); err != nil {
-				missingLinks = append(missingLinks, compat)
-			}
-		}
-	}
+	missingResources = dedupe(missingResources)
+	missingLinks = dedupe(missingLinks)
+	autoCreatedLinks = dedupe(autoCreatedLinks)
+	resourcesOK := len(missingResources) == 0
 	compatOK := len(missingLinks) == 0
 
 	status := &AgentEnrollmentStatus{
-		Agent:           agent,
-		Enrolled:        enrolled,
-		EntrypointOK:    entrypointOK,
-		CompatibilityOK: compatOK,
-		MissingLinks:    missingLinks,
-		Recognized:      recognized,
+		Agent:            agent,
+		Enrolled:         enrolled,
+		EntrypointOK:     entrypointOK,
+		ResourcesOK:      resourcesOK,
+		CompatibilityOK:  compatOK,
+		MissingResources: missingResources,
+		MissingLinks:     missingLinks,
+		AutoCreatedLinks: autoCreatedLinks,
+		Recognized:       recognized,
 	}
 	if !recognized {
 		status.Warning = fmt.Sprintf("agent profile %q is not recognized; recognized profiles: %s", agent, strings.Join(manifest.KnownAgentNames(), ", "))
 	} else if canonical != agent {
 		status.Warning = fmt.Sprintf("agent profile %q resolved to %q", agent, canonical)
 	}
-	if !enrolled || !entrypointOK || !compatOK {
+	if !enrolled || !entrypointOK {
 		status.Suggestion = fmt.Sprintf("ctxpm init --agent %s", canonical)
+	} else if !resourcesOK || !compatOK {
+		status.Suggestion = "ctxpm install"
 	}
 	return status
 }
@@ -1828,9 +1943,11 @@ func (a *App) Detect(opts DetectOptions) (*DetectResult, error) {
 	if agent := strings.TrimSpace(opts.Agent); agent != "" {
 		enrollment := checkAgentEnrollment(a.Root, agent, m)
 		result.AgentEnrollment = enrollment
-		if !enrollment.Enrolled || !enrollment.EntrypointOK || !enrollment.CompatibilityOK {
-			if result.Status == "clean" {
+		if result.Status == "clean" {
+			if !enrollment.Enrolled || !enrollment.EntrypointOK {
 				result.Status = "agent_not_enrolled"
+			} else if !enrollment.ResourcesOK || !enrollment.CompatibilityOK {
+				result.Status = "install_required"
 			}
 		}
 	}

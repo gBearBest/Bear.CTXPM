@@ -3,13 +3,16 @@ package engine
 import (
 	"context"
 	"strings"
+
+	"github.com/gBearBest/Bear.CTXPM/cli/internal/manifest"
 )
 
 type DoctorResult struct {
-	OK         bool                    `json:"ok"`
-	Issues     []string                `json:"issues,omitempty"`
-	Entrypoint *EntrypointDoctorResult `json:"entrypoint,omitempty"`
-	GitHooks   *HooksResult            `json:"git_hooks,omitempty"`
+	OK                 bool                            `json:"ok"`
+	Issues             []string                        `json:"issues,omitempty"`
+	Entrypoint         *EntrypointDoctorResult         `json:"entrypoint,omitempty"`
+	CompatibilityLinks *CompatibilityLinksDoctorResult `json:"compatibility_links,omitempty"`
+	GitHooks           *HooksResult                    `json:"git_hooks,omitempty"`
 }
 
 func (r DoctorResult) Text() string {
@@ -30,6 +33,25 @@ func (a *App) Doctor(ctx context.Context) (*DoctorResult, error) {
 	}
 	result := &DoctorResult{Entrypoint: entrypoint, OK: entrypoint.OK}
 	result.Issues = append(result.Issues, entrypoint.Issues...)
+
+	m, _, err := manifest.Load(a.Root)
+	if err != nil {
+		return nil, err
+	}
+	linkIssues, err := inspectCtxpmCompatibilityLinks(a.Root, m, "")
+	if err != nil {
+		return nil, err
+	}
+	result.CompatibilityLinks = &CompatibilityLinksDoctorResult{
+		OK:     len(linkIssues) == 0,
+		Issues: linkIssues,
+	}
+	if len(linkIssues) > 0 {
+		result.OK = false
+		for _, issue := range linkIssues {
+			result.Issues = append(result.Issues, formatCompatibilityLinkIssue(issue))
+		}
+	}
 
 	// Git hooks are only applicable to projects inside a Git work tree.
 	if _, err := runGit(ctx, "-C", a.Root, "rev-parse", "--is-inside-work-tree"); err == nil {
