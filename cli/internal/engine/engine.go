@@ -340,6 +340,7 @@ type AddOptions struct {
 	SourceURL    string
 	Type         string
 	Name         string
+	Skill        string
 	Layout       string
 	SourceType   string
 	SourcePath   string
@@ -390,10 +391,20 @@ func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	detected, err := source.Detect(ctx, source.DetectionInput{
+	ctx = withGitFetchScope(ctx)
+	resourceType := strings.TrimSpace(opts.Type)
+	if resourceType == "" {
+		if strings.TrimSpace(opts.Skill) != "" {
+			resourceType = "skill"
+		} else if sh, ok := source.ParseGitHubShorthand(opts.SourceURL); ok && sh.Skill != "" {
+			resourceType = "skill"
+		}
+	}
+	detectionInput := source.DetectionInput{
 		RawURL:       opts.SourceURL,
-		ResourceType: opts.Type,
+		ResourceType: resourceType,
 		Name:         opts.Name,
+		Skill:        opts.Skill,
 		Layout:       opts.Layout,
 		SourceType:   opts.SourceType,
 		SourcePath:   opts.SourcePath,
@@ -401,9 +412,16 @@ func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
 		Ref:          opts.Ref,
 		Entry:        opts.Entry,
 		Files:        opts.Files,
-	})
+	}
+	detected, err := source.Detect(ctx, detectionInput)
 	if err != nil {
 		return nil, err
+	}
+	if detected.NeedsDiscovery {
+		detected, err = a.discoverAndSelectGitSkill(ctx, detected, detectionInput)
+		if err != nil {
+			return nil, err
+		}
 	}
 	warnings := applyAddSSHPortability(ctx, &detected.Resource, opts.NormalizeURL)
 	if m.Version == manifest.GroupedManifestVersion {
@@ -759,7 +777,10 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	allResources := append(append([]manifest.Resource(nil), m.Dependencies...), m.Packages...)
 	var preStore *preResolvedStore
 	if !opts.DryRun {
-		preStore = a.preResolvePendingGitDependencies(ctx, m.Dependencies, opts, allResources, installState)
+		var ghScope *githubCheckScope
+		ctx, ghScope = withGitHubCheckScope(ctx, a.Root, m.Dependencies)
+		defer func() { _ = ghScope.save() }()
+		preStore = a.preResolvePendingDependencies(ctx, m.Dependencies, opts, allResources, installState)
 		if preStore != nil {
 			defer preStore.CloseAll()
 			ctx = withPreResolvedStore(ctx, preStore)
@@ -1096,13 +1117,14 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 
 const maxGitInstallConcurrency = 4
 
-func (a *App) preResolvePendingGitDependencies(ctx context.Context, deps []manifest.Resource, opts InstallOptions, allResources []manifest.Resource, state installState) *preResolvedStore {
+func (a *App) preResolvePendingDependencies(ctx context.Context, deps []manifest.Resource, opts InstallOptions, allResources []manifest.Resource, state installState) *preResolvedStore {
 	type gitRepoGroup struct {
 		url  string
 		deps []manifest.Resource
 	}
 	groupsByURL := make(map[string]*gitRepoGroup)
 	var groupOrder []string
+	var nonGitDeps []manifest.Resource
 
 	for _, dep := range deps {
 		if opts.SkipDependencies[dep.Name] {
@@ -1117,10 +1139,14 @@ func (a *App) preResolvePendingGitDependencies(ctx context.Context, deps []manif
 		if opts.Only != "" && dep.Name != opts.Only {
 			continue
 		}
-		if dep.Source == nil || dep.Source.NormalizedType() != "git" {
+		if dep.Source == nil {
 			continue
 		}
 		if !opts.Force && overlayDependencyIsCurrent(a.Root, dep, allResources, state.Dependencies[dep.Name]) {
+			continue
+		}
+		if dep.Source.NormalizedType() != "git" {
+			nonGitDeps = append(nonGitDeps, dep)
 			continue
 		}
 		group, ok := groupsByURL[dep.Source.URL]
@@ -1131,7 +1157,7 @@ func (a *App) preResolvePendingGitDependencies(ctx context.Context, deps []manif
 		}
 		group.deps = append(group.deps, dep)
 	}
-	if len(groupOrder) == 0 {
+	if len(groupOrder) == 0 && len(nonGitDeps) == 0 {
 		return nil
 	}
 
@@ -1149,6 +1175,29 @@ func (a *App) preResolvePendingGitDependencies(ctx context.Context, deps []manif
 			a.preResolveGitRepoGroup(ctx, g.url, g.deps, opts.Force, allResources, state, store)
 		}(group)
 	}
+	for _, dep := range nonGitDeps {
+		d := dep
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			expected := normalizeTargetVersion(d.Version)
+			resolved, err := a.resolveResource(ctx, d, resolveOptions{
+				UseRecordedVersion: true,
+			})
+			if err != nil {
+				store.Put(d.Name, expected, nil, err)
+				return
+			}
+			if !opts.Force && expected == "" && overlayDependencyMatchesVersion(a.Root, d, resolved.Version, allResources, state.Dependencies[d.Name]) {
+				resolved.Close()
+				store.PutCached(d.Name, resolved.Version)
+				return
+			}
+			store.Put(d.Name, expected, resolved, nil)
+		}()
+	}
 	wg.Wait()
 	return store
 }
@@ -1159,30 +1208,56 @@ func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps [
 		expectedVersion string
 		githubVersion   string
 		isGitHub        bool
+		cached          bool
+		err             error
 	}
-	items := make([]pendingItem, 0, len(deps))
-	targetVersions := make([]string, 0, len(deps))
-	for _, dep := range deps {
+	resolvedItems := make([]pendingItem, len(deps))
+	lookupSem := make(chan struct{}, maxGitInstallConcurrency)
+	var lookupWG sync.WaitGroup
+	for i, dep := range deps {
 		expected := normalizeTargetVersion(dep.Version)
-		item := pendingItem{
+		resolvedItems[i] = pendingItem{
 			dep:             dep,
 			expectedVersion: expected,
 		}
-		if expected == "" {
-			ghVer, isGH, err := a.resolveGitHubVersion(ctx, dep)
+		if expected != "" {
+			continue
+		}
+		lookupWG.Add(1)
+		lookupSem <- struct{}{}
+		go func(idx int, d manifest.Resource) {
+			defer lookupWG.Done()
+			defer func() { <-lookupSem }()
+			ghVer, isGH, err := a.resolveGitHubVersion(ctx, d)
 			if err != nil {
-				store.Put(dep.Name, expected, nil, err)
-				continue
+				resolvedItems[idx].err = err
+				return
 			}
-			if isGH && !force && overlayDependencyMatchesVersion(a.Root, dep, ghVer, allResources, state.Dependencies[dep.Name]) {
-				store.PutCached(dep.Name, ghVer)
-				continue
+			if isGH && !force && overlayDependencyMatchesVersion(a.Root, d, ghVer, allResources, state.Dependencies[d.Name]) {
+				resolvedItems[idx].githubVersion = ghVer
+				resolvedItems[idx].isGitHub = true
+				resolvedItems[idx].cached = true
+				return
 			}
-			item.githubVersion = ghVer
-			item.isGitHub = isGH
+			resolvedItems[idx].githubVersion = ghVer
+			resolvedItems[idx].isGitHub = isGH
+		}(i, dep)
+	}
+	lookupWG.Wait()
+
+	items := make([]pendingItem, 0, len(deps))
+	targetVersions := make([]string, 0, len(deps))
+	for _, item := range resolvedItems {
+		if item.err != nil {
+			store.Put(item.dep.Name, item.expectedVersion, nil, item.err)
+			continue
+		}
+		if item.cached {
+			store.PutCached(item.dep.Name, item.githubVersion)
+			continue
 		}
 		items = append(items, item)
-		targetVersions = append(targetVersions, expected)
+		targetVersions = append(targetVersions, item.expectedVersion)
 	}
 	if len(items) == 0 {
 		return
@@ -1243,10 +1318,20 @@ func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps [
 			}
 			continue
 		}
+		extractSem := make(chan struct{}, maxGitInstallConcurrency)
+		var extractWG sync.WaitGroup
 		for _, item := range bucket.items {
-			res, err := extractResolvedGitResource(ctx, cacheRepo, commit, item.dep, item.githubVersion, item.isGitHub)
-			store.Put(item.dep.Name, item.expectedVersion, res, err)
+			it := item
+			extractWG.Add(1)
+			extractSem <- struct{}{}
+			go func() {
+				defer extractWG.Done()
+				defer func() { <-extractSem }()
+				res, err := extractResolvedGitResource(ctx, cacheRepo, commit, it.dep, it.githubVersion, it.isGitHub)
+				store.Put(it.dep.Name, it.expectedVersion, res, err)
+			}()
 		}
+		extractWG.Wait()
 	}
 }
 
@@ -2486,15 +2571,47 @@ func replacePath(sourcePath, destination string) error {
 }
 
 func copyDir(sourcePath, destination string) error {
-	return filepath.Walk(sourcePath, func(current string, info os.FileInfo, err error) error {
+	cleanSource := filepath.Clean(sourcePath)
+	realSourceRoot, err := filepath.EvalSymlinks(cleanSource)
+	if err != nil {
+		return err
+	}
+	return filepath.Walk(cleanSource, func(current string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		relative, err := filepath.Rel(sourcePath, current)
+		relative, err := filepath.Rel(cleanSource, current)
 		if err != nil {
 			return err
 		}
 		target := filepath.Join(destination, relative)
+		if info.Mode()&os.ModeSymlink != 0 {
+			linkTarget, err := os.Readlink(current)
+			if err != nil {
+				return err
+			}
+			if filepath.IsAbs(linkTarget) {
+				return fmt.Errorf("symlink %q has absolute target %q", relative, linkTarget)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(current), linkTarget))
+			relToRoot, err := filepath.Rel(cleanSource, resolved)
+			if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(os.PathSeparator)) {
+				return fmt.Errorf("symlink %q escapes root directory (%q)", relative, linkTarget)
+			}
+			realTarget, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return fmt.Errorf("symlink %q cannot be resolved: %w", relative, err)
+			}
+			realRel, err := filepath.Rel(realSourceRoot, realTarget)
+			if err != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(os.PathSeparator)) {
+				return fmt.Errorf("symlink %q escapes root directory (%q)", relative, linkTarget)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(target)
+			return os.Symlink(linkTarget, target)
+		}
 		if info.IsDir() {
 			return os.MkdirAll(target, info.Mode())
 		}
