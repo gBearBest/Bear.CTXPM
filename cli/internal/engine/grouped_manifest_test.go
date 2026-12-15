@@ -245,8 +245,11 @@ func TestManifestMigrationIsOfflineAndPreservesInstallState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = manifest.EquivalentResources(m, next); err != nil {
-		t.Fatal(err)
+	if len(next.Agents) != 0 || !manifest.IsAllAgents(next.Agents) {
+		t.Fatalf("migrated agents = %v, want omitted (all)", next.Agents)
+	}
+	if len(next.Dependencies) != 1 || next.Dependencies[0].Version != "" || !next.Dependencies[0].IsLatestVersion() {
+		t.Fatalf("migrated dependencies = %+v, want unpinned (latest)", next.Dependencies)
 	}
 	if sourceFingerprint(r) != sourceFingerprint(next.Dependencies[0]) {
 		t.Fatal("source fingerprint changed")
