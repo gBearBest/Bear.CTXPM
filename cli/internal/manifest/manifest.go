@@ -24,8 +24,10 @@ const (
 	LayoutFile = "file"
 	LayoutDir  = "dir"
 
-	VersionPrefixSHA256     = "sha256:"
-	VersionPrefixSHA256Tree = "sha256tree:"
+	VersionPrefixSHA256      = "sha256:"
+	VersionPrefixSHA256Tree  = "sha256tree:"
+	DefaultDependencyVersion = "latest"
+	AllAgentsProfile         = "all"
 )
 
 var (
@@ -370,6 +372,26 @@ func (s Source) NormalizedType() string {
 	}
 }
 
+func IsLatestVersion(version string) bool {
+	trimmed := strings.TrimSpace(version)
+	return trimmed == "" || trimmed == DefaultDependencyVersion
+}
+
+func (r Resource) IsLatestVersion() bool {
+	return IsLatestVersion(r.Version)
+}
+
+func (r Resource) EffectiveVersion() string {
+	trimmed := strings.TrimSpace(r.Version)
+	if trimmed != "" {
+		return trimmed
+	}
+	if r.Source != nil {
+		return DefaultDependencyVersion
+	}
+	return ""
+}
+
 func (r Resource) EffectiveLayout() string {
 	if strings.TrimSpace(r.Layout) != "" {
 		return r.Layout
@@ -580,6 +602,57 @@ func agentCompatibilityPrefix(agent string) string {
 	}
 }
 
+// IsAllAgents reports whether the declared agents list enrolls all recognized
+// agents (omitted/empty or containing "all").
+func IsAllAgents(agents []string) bool {
+	if len(agents) == 0 {
+		return true
+	}
+	for _, agent := range agents {
+		if NormalizeAgent(agent) == AllAgentsProfile {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveAgents expands omitted/empty or "all" agent declarations to all
+// recognized agent profiles while preserving any additional custom profiles.
+func EffectiveAgents(agents []string) []string {
+	if !IsAllAgents(agents) {
+		result := make([]string, 0, len(agents))
+		for _, agent := range agents {
+			if trimmed := strings.TrimSpace(agent); trimmed != "" {
+				result = append(result, trimmed)
+			}
+		}
+		return result
+	}
+	result := KnownAgentNames()
+	seen := make(map[string]bool, len(result))
+	for _, agent := range result {
+		seen[agent] = true
+	}
+	for _, agent := range agents {
+		trimmed := strings.TrimSpace(agent)
+		normalized := NormalizeAgent(trimmed)
+		if trimmed == "" || normalized == AllAgentsProfile || seen[normalized] {
+			continue
+		}
+		seen[normalized] = true
+		result = append(result, trimmed)
+	}
+	return result
+}
+
+// EffectiveAgents returns the expanded set of enrolled agents for the manifest.
+func (m *Manifest) EffectiveAgents() []string {
+	if m == nil {
+		return KnownAgentNames()
+	}
+	return EffectiveAgents(m.Agents)
+}
+
 // DerivedCompatibilityPaths computes the default compatibility paths for r
 // given the set of declared agents, using the agent→prefix and type→subdir
 // mappings defined in the ctxpm spec.
@@ -588,7 +661,7 @@ func DerivedCompatibilityPaths(agents []string, r Resource) []string {
 	leaf := filepath.Base(filepath.FromSlash(r.Path))
 	seen := map[string]bool{}
 	paths := []string{}
-	for _, agent := range agents {
+	for _, agent := range EffectiveAgents(agents) {
 		prefix := agentCompatibilityPrefix(agent)
 		if prefix == "" {
 			continue

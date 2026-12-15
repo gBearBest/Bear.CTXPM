@@ -48,22 +48,31 @@ func Parse(data []byte) (*Manifest, error) {
 	if header.Version == "" {
 		header.Version = CurrentManifestVersion
 	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
+		if err := normalizeAgentsNode(doc.Content[0]); err != nil {
+			return nil, err
+		}
+	}
 	m := &Manifest{}
 	switch header.Version {
 	case CurrentManifestVersion:
-		if err := yaml.Unmarshal(data, m); err != nil {
-			return nil, err
+		if len(doc.Content) > 0 {
+			if err := doc.Content[0].Decode(m); err != nil {
+				return nil, err
+			}
 		}
 	case GroupedManifestVersion:
 		var d groupedDocument
-		if err := yaml.Unmarshal(data, &d); err != nil {
-			return nil, err
+		if len(doc.Content) > 0 {
+			if err := doc.Content[0].Decode(&d); err != nil {
+				return nil, err
+			}
 		}
 		// Reject old or misplaced fields rather than silently changing their meaning.
-		var doc yaml.Node
-		if err := yaml.Unmarshal(data, &doc); err != nil {
-			return nil, err
-		}
 		if err := checkGroupedShape(doc.Content[0]); err != nil {
 			return nil, err
 		}
@@ -114,6 +123,18 @@ func Parse(data []byte) (*Manifest, error) {
 	}
 	m.original = append([]byte(nil), data...)
 	return m, nil
+}
+
+func normalizeAgentsNode(root *yaml.Node) error {
+	agentsNode := mappingValue(root, "agents")
+	if agentsNode == nil || agentsNode.Kind != yaml.ScalarNode || agentsNode.Tag == "!!null" {
+		return nil
+	}
+	if NormalizeAgent(agentsNode.Value) != AllAgentsProfile {
+		return fmt.Errorf("agents scalar value %q is not supported; use %q or a list of agent names", agentsNode.Value, AllAgentsProfile)
+	}
+	putNode(root, "agents", nodeOf([]string{AllAgentsProfile}))
+	return nil
 }
 
 func checkGroupedShape(root *yaml.Node) error {

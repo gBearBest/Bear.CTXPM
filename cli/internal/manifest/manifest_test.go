@@ -692,6 +692,69 @@ func TestDerivedCompatibilityPathsNewAgents(t *testing.T) {
 	}
 }
 
+func TestAllAgentsDefaultAndParsing(t *testing.T) {
+	if !IsAllAgents(nil) || !IsAllAgents([]string{}) || !IsAllAgents([]string{"all"}) || !IsAllAgents([]string{"ALL"}) {
+		t.Fatalf("expected nil, empty, and all to be IsAllAgents")
+	}
+	if IsAllAgents([]string{"claude-code"}) {
+		t.Fatalf("expected explicit agent list not to be IsAllAgents")
+	}
+
+	effective := EffectiveAgents(nil)
+	if len(effective) != len(KnownAgentNames()) {
+		t.Fatalf("EffectiveAgents(nil) = %v, want all %d known agents", effective, len(KnownAgentNames()))
+	}
+
+	r := Resource{Name: "ctxpm", Type: "skill", Layout: LayoutDir, Path: ".ctxpm/dependencies/skills/ctxpm", Entry: "SKILL.md"}
+	paths := DerivedCompatibilityPaths(nil, r)
+	if len(paths) != 9 {
+		t.Fatalf("DerivedCompatibilityPaths(nil) = %v (%d), want 9 unique prefixes", paths, len(paths))
+	}
+
+	for _, yamlText := range []string{
+		"version: 1.0\nproject:\n  name: demo\ndependencies: []\npackages: []\n",
+		"version: 1.0\nproject:\n  name: demo\nagents: all\ndependencies: []\npackages: []\n",
+		"version: 1.0\nproject:\n  name: demo\nagents:\n  - all\ndependencies: []\npackages: []\n",
+		"version: \"2.0\"\nproject:\n  name: demo\nagents: all\ndependencies: []\npackages: []\n",
+	} {
+		m, err := Parse([]byte(yamlText))
+		if err != nil {
+			t.Fatalf("Parse() error = %v for:\n%s", err, yamlText)
+		}
+		if !IsAllAgents(m.Agents) || len(m.EffectiveAgents()) != len(KnownAgentNames()) {
+			t.Fatalf("parsed agents = %v, effective = %v", m.Agents, m.EffectiveAgents())
+		}
+	}
+
+	if _, err := Parse([]byte("version: 1.0\nproject:\n  name: demo\nagents: claude-code\ndependencies: []\npackages: []\n")); err == nil {
+		t.Fatalf("expected error for non-all scalar agents value")
+	}
+}
+
+func TestLatestVersionHelpers(t *testing.T) {
+	if !IsLatestVersion("") || !IsLatestVersion("   ") || !IsLatestVersion("latest") || !IsLatestVersion(" latest ") {
+		t.Fatalf("expected empty and latest versions to be latest")
+	}
+	if IsLatestVersion("v0.1.22") || IsLatestVersion("sha256:abc") {
+		t.Fatalf("expected pinned versions not to be latest")
+	}
+
+	depOmitted := Resource{Name: "a", Source: &Source{Type: "url", URL: "https://example.com/a.md"}}
+	if depOmitted.EffectiveVersion() != DefaultDependencyVersion || !depOmitted.IsLatestVersion() {
+		t.Fatalf("depOmitted effective = %q", depOmitted.EffectiveVersion())
+	}
+
+	depPinned := Resource{Name: "b", Source: &Source{Type: "url", URL: "https://example.com/b.md"}, Version: "sha256:1234"}
+	if depPinned.EffectiveVersion() != "sha256:1234" || depPinned.IsLatestVersion() {
+		t.Fatalf("depPinned effective = %q", depPinned.EffectiveVersion())
+	}
+
+	pkg := Resource{Name: "p"}
+	if pkg.EffectiveVersion() != "" {
+		t.Fatalf("pkg effective = %q, want empty", pkg.EffectiveVersion())
+	}
+}
+
 func writeManifest(t *testing.T, root, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(content), 0o644); err != nil {
