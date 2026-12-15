@@ -210,7 +210,7 @@ ctxpm update [<name>...] [--all] [--dry-run] [--refresh] [--json]
 | `--refresh` | Discover upstream versions again instead of using a recent valid check. |
 | `--json` | Emit JSON output. |
 
-Requires network access. Run `check-updates` first. In a conversational workflow, call this only after the user confirms the proposed update. Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; `ctxpm update --all` includes it when an update is available.
+Requires network access. Run `check-updates` first. In a conversational workflow, call this only after the user confirms the proposed update. Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; `ctxpm update --all` includes it when an update is available. When `ctxpm` is updated and the manifest can be migrated to schema `2.0` defaults (`all` agents, `latest` versions, derived paths), `update` reports a migration suggestion — preview with `ctxpm manifest migrate --to 2.0 --dry-run` and ask the user before applying.
 
 When names are supplied, update discovery checks only those dependencies. The subsequent install and compatibility repair can still inspect or restore other declared resources. `--all` reports dependencies whose update checks could not be resolved as skipped.
 

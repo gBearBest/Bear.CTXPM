@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,4 +255,82 @@ func TestManifestMigratePreflightRejectsRelocationDestinationCollision(t *testin
 	if got := readFileForTest(t, filepath.Join(oldPkg, "SKILL.md")); got != "# old-dir\n" {
 		t.Fatalf("source was modified: %q", got)
 	}
+}
+
+func TestUpdateCtxpmSuggestsManifestMigrationWhenAvailable(t *testing.T) {
+	prevURL := ctxpmLatestReleaseURL
+	server := newStaticReleaseServer(t, "v1.2.3")
+	ctxpmLatestReleaseURL = server.URL
+	defer func() {
+		ctxpmLatestReleaseURL = prevURL
+		server.Close()
+	}()
+
+	prevHook := ctxpmReleaseUpdateHook
+	ctxpmReleaseUpdateHook = func(a *App, ctx context.Context, opts CtxpmReleaseUpdateOptions) (*CtxpmReleaseUpdateResult, error) {
+		return &CtxpmReleaseUpdateResult{
+			Status:         "updated",
+			CurrentVersion: "v1.2.2",
+			LatestVersion:  "v1.2.3",
+			BundleSynced:   true,
+		}, nil
+	}
+	defer func() { ctxpmReleaseUpdateHook = prevHook }()
+
+	// Case 1: legacy 1.0 manifest with explicit agents and pinned version -> suggests migration.
+	root := t.TempDir()
+	ctxpmDep := bundledCtxpmResource([]string{"codex"}, "v1.2.2")
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "legacy-project"},
+		Agents:       []string{"codex"},
+		Dependencies: []manifest.Resource{ctxpmDep},
+		Packages:     []manifest.Resource{},
+	})
+
+	res, err := New(root).Update(context.Background(), UpdateOptions{Names: []string{"ctxpm"}, CurrentVersion: "v1.2.2"})
+	if err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	if res.MigrationSuggestion == nil || !res.MigrationSuggestion.Available || !res.MigrationSuggestion.AgentsMigrated || len(res.MigrationSuggestion.Unpinned) != 1 {
+		t.Fatalf("MigrationSuggestion = %+v, want available with agents+unpinned", res.MigrationSuggestion)
+	}
+	if !strings.Contains(res.Text(), "ctxpm manifest migrate --to 2.0 --dry-run") {
+		t.Fatalf("Update().Text() missing migration suggestion:\n%s", res.Text())
+	}
+
+	// Case 2: already migrated 2.0 manifest with omitted agents & version -> no suggestion.
+	rootV2 := t.TempDir()
+	v2Raw := `version: "2.0"
+project:
+  name: modern-project
+dependencies:
+  - source:
+      type: git
+      url: https://github.com/gBearBest/Bear.CTXPM
+      ref: latest
+    type: skill
+    path: resources/skills/{name}
+    resources:
+      - name: ctxpm
+packages: []
+`
+	if err := os.WriteFile(filepath.Join(rootV2, "ctxpm.yaml"), []byte(v2Raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resV2, err := New(rootV2).Update(context.Background(), UpdateOptions{Names: []string{"ctxpm"}, CurrentVersion: "v1.2.2"})
+	if err != nil {
+		t.Fatalf("Update(v2) error = %v", err)
+	}
+	if resV2.MigrationSuggestion != nil {
+		t.Fatalf("MigrationSuggestion for already-migrated v2 = %+v, want nil", resV2.MigrationSuggestion)
+	}
+}
+
+func newStaticReleaseServer(t *testing.T, tag string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tag_name":"` + tag + `"}`))
+	}))
 }

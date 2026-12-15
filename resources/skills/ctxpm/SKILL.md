@@ -140,7 +140,7 @@ Perform routine read-only `ctxpm` checks without narrating them. At a session bo
 
 If `check-updates` reports no updates, `detect` reports no migration candidates, and no other actionable `ctxpm` issue exists, make no user-facing mention of `ctxpm` and continue the user's current request immediately. Surface only findings that require user confirmation or action, or that block or materially affect the request.
 
-If the `ctxpm` release unit is updated, reload the updated skill only at the next safe boundary.
+After updating the `ctxpm` release unit, reload the updated skill and run `ctxpm manifest migrate --to 2.0 --dry-run` to check whether the project can be migrated to schema `2.0` defaults (default `all` agents, default `latest` dependency versions, and derived paths). If migration is available (`status: dry_run`), summarize the planned changes (agents -> `all`, unpinned dependencies -> `latest`, and any path relocations) and ask the user for confirmation before running `ctxpm manifest migrate --to 2.0`. Never run `ctxpm manifest migrate --to 2.0` without explicit user confirmation.
 
 ## Compact `ctxpm.yaml` Reference
 
@@ -218,8 +218,12 @@ Do not expand compact groups during ordinary edits or confuse the new upstream
 `path` with schema 1.0's local `path`.
 
 Use `ctxpm manifest migrate --to 2.0 --dry-run` for a preview and the same command
-without `--dry-run` only after the user authorizes conversion. Schema migration is
-separate from dependency updates and resource relocation. Check the installed,
-project-locked CLI's capabilities first; an unsupported lock must be upgraded in
-1.0 before conversion. Keep nonrepresentable legacy resources on 1.0. Do not
-silently convert schemas during init/install/update.
+without `--dry-run` only after the user authorizes conversion. After updating
+`ctxpm` to a new release, run `--dry-run` and prompt the user if migration to
+schema `2.0` defaults (omitted `agents` enrolling `all` agents, omitted
+`version` tracking `latest`, and derived local paths) is available. Applying the
+migration relocates non-standard paths, seeds `.ctxpm/state/installed.json`, and
+syncs entrypoints, compatibility links, and `.gitignore`. Check the installed
+CLI's capabilities first; an unsupported lock must be upgraded in `1.0` before
+conversion. Do not silently convert schemas during init/install/update without
+user confirmation.

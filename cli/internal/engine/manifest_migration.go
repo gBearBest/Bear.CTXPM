@@ -100,6 +100,58 @@ func joinStrings(items []string, sep string) string {
 	return out
 }
 
+func (a *App) suggestManifestMigration() *MigrationSuggestion {
+	m, manifestPath, err := manifest.Load(a.Root)
+	if err != nil {
+		return nil
+	}
+	before, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil
+	}
+	converted, relocations, err := manifest.MigrateGrouped(m)
+	if err != nil {
+		return nil
+	}
+	if m.Version == manifest.GroupedManifestVersion && bytes.Equal(converted, before) && len(relocations) == 0 {
+		return nil
+	}
+	var unpinned []string
+	for _, dep := range m.Dependencies {
+		if !dep.IsLatestVersion() {
+			unpinned = append(unpinned, dep.Name)
+		}
+	}
+	agentsMigrated := len(m.Agents) > 0
+	var parts []string
+	if m.Version != manifest.GroupedManifestVersion {
+		parts = append(parts, fmt.Sprintf("schema %s -> %s", m.Version, manifest.GroupedManifestVersion))
+	}
+	if agentsMigrated {
+		parts = append(parts, "enroll all agents by default")
+	}
+	if len(unpinned) > 0 {
+		parts = append(parts, fmt.Sprintf("unpin %d dependencies to default latest", len(unpinned)))
+	}
+	if len(relocations) > 0 {
+		parts = append(parts, fmt.Sprintf("relocate %d non-standard paths", len(relocations)))
+	}
+	msg := "migrate ctxpm.yaml to schema 2.0 defaults"
+	if len(parts) > 0 {
+		msg += " (" + joinStrings(parts, ", ") + ")"
+	}
+	return &MigrationSuggestion{
+		Available:      true,
+		TargetSchema:   manifest.GroupedManifestVersion,
+		AgentsMigrated: agentsMigrated,
+		Unpinned:       unpinned,
+		Relocations:    len(relocations),
+		PreviewCommand: "ctxpm manifest migrate --to 2.0 --dry-run",
+		ApplyCommand:   "ctxpm manifest migrate --to 2.0",
+		Message:        msg,
+	}
+}
+
 func (a *App) MigrateManifest(ctx context.Context, opts ManifestMigrationOptions) (*ManifestMigrationResult, error) {
 	if opts.To != manifest.GroupedManifestVersion {
 		return nil, fmt.Errorf("unsupported migration target %q; use 2.0", opts.To)

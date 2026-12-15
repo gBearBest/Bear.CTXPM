@@ -1558,11 +1558,23 @@ type UpdateAction struct {
 	Reason         string `json:"reason,omitempty"`
 }
 
+type MigrationSuggestion struct {
+	Available      bool     `json:"available"`
+	TargetSchema   string   `json:"target_schema"`
+	AgentsMigrated bool     `json:"agents_migrated,omitempty"`
+	Unpinned       []string `json:"unpinned,omitempty"`
+	Relocations    int      `json:"relocations,omitempty"`
+	PreviewCommand string   `json:"preview_command"`
+	ApplyCommand   string   `json:"apply_command"`
+	Message        string   `json:"message"`
+}
+
 type UpdateResult struct {
-	Status  string         `json:"status"`
-	Error   string         `json:"error,omitempty"`
-	Applied []UpdateAction `json:"applied"`
-	Skipped []UpdateAction `json:"skipped"`
+	Status              string               `json:"status"`
+	Error               string               `json:"error,omitempty"`
+	Applied             []UpdateAction       `json:"applied"`
+	Skipped             []UpdateAction       `json:"skipped"`
+	MigrationSuggestion *MigrationSuggestion `json:"migration_suggestion,omitempty"`
 }
 
 func (r UpdateResult) Text() string {
@@ -1579,6 +1591,11 @@ func (r UpdateResult) Text() string {
 			line += " reason=" + item.Reason
 		}
 		lines = append(lines, line)
+	}
+	if r.MigrationSuggestion != nil && r.MigrationSuggestion.Available {
+		lines = append(lines, "Migration available: "+r.MigrationSuggestion.Message)
+		lines = append(lines, "  preview: "+r.MigrationSuggestion.PreviewCommand)
+		lines = append(lines, "  apply (after confirmation): "+r.MigrationSuggestion.ApplyCommand)
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -1797,6 +1814,9 @@ func (a *App) Update(ctx context.Context, opts UpdateOptions) (out *UpdateResult
 			result.Applied = append(result.Applied, UpdateAction{Name: "ctxpm", Kind: "release", Status: ctxpmResult.Status, CurrentVersion: ctxpmResult.CurrentVersion, LatestVersion: ctxpmResult.LatestVersion})
 			delete(active, "ctxpm")
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: "ctxpm", Status: ctxpmResult.Status, Version: ctxpmResult.LatestVersion})
+			if suggestion := a.suggestManifestMigration(); suggestion != nil {
+				result.MigrationSuggestion = suggestion
+			}
 		default:
 			result.Skipped = append(result.Skipped, UpdateAction{Name: "ctxpm", Status: updateInfo.Status, Reason: updateInfo.Reason})
 		}
