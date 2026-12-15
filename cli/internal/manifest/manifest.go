@@ -523,6 +523,9 @@ func validateRelativePath(value, label string) error {
 
 func pathIsFileLike(value string) bool {
 	base := filepath.Base(filepath.ToSlash(strings.TrimSpace(value)))
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return false
+	}
 	return strings.Contains(base, ".")
 }
 
