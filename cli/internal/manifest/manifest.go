@@ -546,6 +546,12 @@ func KnownAgentNames() []string {
 	return append([]string(nil), knownAgents...)
 }
 
+// AgentCompatibilityPrefix returns the discovery directory prefix for a given agent profile.
+// Returns an empty string for unrecognized agents.
+func AgentCompatibilityPrefix(agent string) string {
+	return agentCompatibilityPrefix(agent)
+}
+
 // agentCompatibilityPrefix returns the discovery directory prefix for a given agent profile.
 // Returns an empty string for unrecognized agents.
 func agentCompatibilityPrefix(agent string) string {

@@ -14,6 +14,7 @@ func TestManagedEntrypointPreservesBootstrapContract(t *testing.T) {
 		"Read `ctxpm.yaml` first",
 		"`.ctxpm/packages/` before external resources under `.ctxpm/dependencies/`",
 		"At session start, run `ctxpm detect --agent <current-agent>`",
+		"install_required",
 		"run `ctxpm check-updates` when `update_policy` says the check is enabled and due",
 		"Keep non-actionable results silent.",
 		"Get user confirmation before `ctxpm update` or `ctxpm migrate`",
