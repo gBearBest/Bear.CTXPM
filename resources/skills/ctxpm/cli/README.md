@@ -45,16 +45,17 @@ Run once per project. Safe to re-run with `--force` to repair a partial initiali
 
 ## add
 
-Resolve an external AI resource from a URL, install it under `.ctxpm/dependencies/`, and register it in `ctxpm.yaml` (omitting `version` so it defaults to `latest`, while recording the installed concrete version in `.ctxpm/state/installed.json`).
+Resolve an external AI resource from a URL or GitHub shorthand (`owner/repo` or `owner/repo@skill`), install it under `.ctxpm/dependencies/`, and register it in `ctxpm.yaml` (omitting `version` so it defaults to `latest`, while recording the installed concrete version in `.ctxpm/state/installed.json`).
 
 ```
-ctxpm add <source-url> --type <type> [options]
+ctxpm add <source-url|owner/repo[@skill]> [--type <type>] [options]
 ```
 
 | Flag | Description |
 |---|---|
-| `--type` | **Required.** Resource type: `skill`, `rule`, `spec`, `prompt`, `memory`, `mcp`. |
-| `--name` | Override the resource name derived from the URL. |
+| `--type` | Resource type: `skill`, `rule`, `spec`, `prompt`, `memory`, `mcp`. Required unless `--skill` or `owner/repo@skill` shorthand is used (which defaults to `skill`). |
+| `--name` | Override the resource name derived from the URL or discovered `SKILL.md`. |
+| `--skill` | Skill name to select when auto-discovering `SKILL.md` directories in a Git repository (cannot be combined with `--source-path`). |
 | `--layout` | Resource layout: `file` or `dir`. Inferred when omitted. |
 | `--source-type` | Source type: `git`, `url`, `archive`. Inferred from URL when omitted. |
 | `--source-path` | Path inside a git repository when it cannot be inferred from the URL. |
@@ -66,9 +67,14 @@ ctxpm add <source-url> --type <type> [options]
 | `--dry-run` | Resolve and report without writing files. |
 | `--json` | Emit JSON output. |
 
+When adding a `skill` from a Git repository URL or `owner/repo` shorthand without `--source-path`, `ctxpm` scans the repository for `SKILL.md` directories (root, `skills/<name>`, `skills/.curated/<name>`, nested categories, etc.) and reads optional YAML frontmatter `name` fields. If exactly one skill is found, it is selected automatically; if multiple skills exist, select one with `--skill <name>` or `owner/repo@<name>`.
+
 Examples:
 
 ```
+ctxpm add vercel-labs/agent-skills@web-design-guidelines
+ctxpm add vercel-labs/agent-skills --skill web-design-guidelines
+ctxpm add owner/single-skill-repo --type skill
 ctxpm add https://github.com/example/ai/tree/main/skills/reviewer --type skill
 ctxpm add https://gitlab.company.com/team/ai.git --type rule --source-path rules/security
 ctxpm add https://example.com/prompt.md --type prompt
