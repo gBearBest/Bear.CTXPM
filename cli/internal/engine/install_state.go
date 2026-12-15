@@ -96,7 +96,7 @@ func resourceContentFingerprint(root string, resource manifest.Resource) (string
 }
 
 func dependencyIsCurrent(root string, resource manifest.Resource, record installRecord) bool {
-	if resource.Source == nil || strings.TrimSpace(resource.Version) == "" {
+	if resource.Source == nil || resource.IsLatestVersion() {
 		return false
 	}
 	if record.Version != resource.Version || record.SourceFingerprint != sourceFingerprint(resource) {
@@ -107,6 +107,10 @@ func dependencyIsCurrent(root string, resource manifest.Resource, record install
 }
 
 func recordInstalledDependency(root string, state *installState, resource manifest.Resource) error {
+	return recordInstalledDependencyVersion(root, state, resource, resource.Version)
+}
+
+func recordInstalledDependencyVersion(root string, state *installState, resource manifest.Resource, resolvedVersion string) error {
 	if resource.Source == nil {
 		return nil
 	}
@@ -118,7 +122,7 @@ func recordInstalledDependency(root string, state *installState, resource manife
 		state.Dependencies = map[string]installRecord{}
 	}
 	state.Dependencies[resource.Name] = installRecord{
-		Version:            resource.Version,
+		Version:            strings.TrimSpace(resolvedVersion),
 		SourceFingerprint:  sourceFingerprint(resource),
 		ContentFingerprint: fingerprint,
 	}

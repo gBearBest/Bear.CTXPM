@@ -164,13 +164,18 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 	default:
 		return nil, err
 	}
+	requestedAgent := strings.TrimSpace(opts.Agent)
 	discovery := detectInitAgent(a.Root, opts.Agent, m)
 	opts.Agent = discovery.agent
 	if m == nil {
+		var initialAgents []string
+		if requestedAgent != "" && manifest.NormalizeAgent(requestedAgent) != manifest.AllAgentsProfile {
+			initialAgents = []string{requestedAgent}
+		}
 		m = &manifest.Manifest{
 			Version:      manifest.CurrentManifestVersion,
 			Project:      manifest.Project{Name: projectName},
-			Agents:       []string{opts.Agent},
+			Agents:       initialAgents,
 			UpdatePolicy: manifest.DefaultPolicy(),
 			Dependencies: []manifest.Resource{},
 			Packages:     []manifest.Resource{},
@@ -181,7 +186,13 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 		m.Project.Name = projectName
 	}
 	m.Agents = filterEmptyStrings(m.Agents)
-	m.Agents = appendIfMissing(m.Agents, opts.Agent)
+	if manifest.NormalizeAgent(requestedAgent) == manifest.AllAgentsProfile {
+		m.Agents = nil
+	} else if requestedAgent != "" {
+		if !manifest.IsAllAgents(m.Agents) || !manifest.IsKnownAgent(requestedAgent) {
+			m.Agents = appendIfMissing(m.Agents, requestedAgent)
+		}
+	}
 	normalizeSharedEntrypoints(m)
 	if m.UpdatePolicy.Enabled == nil && strings.TrimSpace(m.UpdatePolicy.Interval) == "" && m.UpdatePolicy.IncludeSelf == nil {
 		m.UpdatePolicy = manifest.DefaultPolicy()
@@ -236,7 +247,11 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 	}
 
 	currentCtxpmVersion := currentCtxpmManifestVersion(opts.CurrentVersion)
-	ctxpmResource := bundledCtxpmResource(m.Agents, currentCtxpmVersion)
+	manifestCtxpmVersion := ""
+	if existing, ok := findDependency(m.Dependencies, "ctxpm"); ok && !existing.IsLatestVersion() {
+		manifestCtxpmVersion = existing.Version
+	}
+	ctxpmResource := bundledCtxpmResource(m.Agents, manifestCtxpmVersion)
 	upsertManagedDependency(&m.Dependencies, ctxpmResource)
 
 	gitignorePath := filepath.Join(a.Root, ".gitignore")
@@ -248,7 +263,7 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 	gitHooksStatus := "planned"
 	if !opts.DryRun {
 		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "release", Name: "ctxpm"})
-		bundled, err := ensureBundledCtxpm(a.Root, m.Agents, currentCtxpmVersion)
+		bundled, err := ensureBundledCtxpm(a.Root, m.Agents, manifestCtxpmVersion)
 		if err != nil {
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: "ctxpm", Status: "failed", Err: err})
 			return nil, err
@@ -412,19 +427,24 @@ func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: detected.Name, Status: "failed", Err: err})
 			return nil, err
 		}
-		if installed.Version != "" {
-			detected.Resource.Version = installed.Version
+		installState := loadInstallState(a.Root)
+		if err := recordInstalledDependencyVersion(a.Root, &installState, detected.Resource, installed.Version); err != nil {
+			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: detected.Name, Status: "failed", Err: err})
+			return nil, err
 		}
+		if err := saveInstallState(a.Root, installState); err != nil {
+			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: detected.Name, Status: "failed", Err: err})
+			return nil, err
+		}
+		detected.Resource.Version = ""
 		if _, err := manifest.AddDependency(a.Root, detected.Resource); err != nil {
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: detected.Name, Status: "failed", Err: err})
 			return nil, err
 		}
-		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: detected.Name, Status: "added", Version: detected.Resource.Version})
+		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: detected.Name, Status: "added", Version: installed.Version})
 	} else {
-		version, err := a.resolveLatestVersion(ctx, detected.Resource)
-		if err == nil {
-			detected.Resource.Version = version
-		}
+		_, _ = a.resolveLatestVersion(ctx, detected.Resource)
+		detected.Resource.Version = ""
 	}
 
 	return &AddResult{
@@ -509,7 +529,7 @@ func (a *App) List(opts ListOptions) (*ListResult, error) {
 			Name:    resource.Name,
 			Type:    resource.Type,
 			Path:    resource.Path,
-			Version: resource.Version,
+			Version: resource.EffectiveVersion(),
 			Status:  localStatus(a.Root, m.Agents, resource),
 		}
 		if resource.Source != nil {
@@ -737,8 +757,10 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	ctxpmReleaseTarget := ""
 	completedTrees := map[string]bool{}
 	allResources := append(append([]manifest.Resource(nil), m.Dependencies...), m.Packages...)
+	var preStore *preResolvedStore
 	if !opts.DryRun {
-		if preStore := a.preResolvePendingGitDependencies(ctx, m.Dependencies, opts, allResources, installState); preStore != nil {
+		preStore = a.preResolvePendingGitDependencies(ctx, m.Dependencies, opts, allResources, installState)
+		if preStore != nil {
 			defer preStore.CloseAll()
 			ctx = withPreResolvedStore(ctx, preStore)
 		}
@@ -763,23 +785,24 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 		if opts.DryRun {
 			status := "would_install"
 			kind := "dependency"
+			version := dep.EffectiveVersion()
 			if dep.Name == "ctxpm" && opts.BundledCtxpmRelease {
 				status = "would_install_bundled"
 				kind = "release"
-			} else if dep.Name == "ctxpm" && isCtxpmReleaseVersion(dep.Version) {
+			} else if isCtxpmReleaseDependency(*dep) {
 				status = "would_install_release"
 				kind = "release"
 			} else if dep.Source == nil {
 				status = "would_link"
 			}
-			actions = append(actions, InstallAction{Kind: kind, Name: dep.Name, Status: status, Version: dep.Version})
+			actions = append(actions, InstallAction{Kind: kind, Name: dep.Name, Status: status, Version: version})
 			continue
 		}
 		if dep.Name == "ctxpm" && opts.BundledCtxpmRelease {
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "release", Name: dep.Name})
 			previousVersion := dep.Version
 			bundleVersion := dep.Version
-			if isCtxpmReleaseVersion(currentCtxpmVersion) {
+			if !dep.IsLatestVersion() && isCtxpmReleaseVersion(currentCtxpmVersion) {
 				bundleVersion = currentCtxpmVersion
 			}
 			bundled, err := ensureBundledCtxpm(a.Root, m.Agents, bundleVersion)
@@ -787,25 +810,33 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: dep.Name, Status: "failed", Err: err})
 				return nil, err
 			}
-			if bundled.Resource.Version != "" {
+			if !dep.IsLatestVersion() && bundled.Resource.Version != "" {
 				dep.Version = bundled.Resource.Version
 			}
 			if previousVersion != dep.Version {
 				versionUpdates[dep.Name] = dep.Version
 			}
-			actions = append(actions, InstallAction{Kind: "release", Name: dep.Name, Status: "installed_bundled", Version: dep.Version})
-			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: dep.Name, Status: "installed_bundled", Version: dep.Version})
+			displayVersion := dep.Version
+			if dep.IsLatestVersion() {
+				displayVersion = currentCtxpmVersion
+			}
+			actions = append(actions, InstallAction{Kind: "release", Name: dep.Name, Status: "installed_bundled", Version: displayVersion})
+			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: dep.Name, Status: "installed_bundled", Version: displayVersion})
 			if bundled.LocalCLIStatus != "" {
 				actions = append(actions, InstallAction{Kind: "tool", Name: "ctxpm local cli", Status: bundled.LocalCLIStatus})
 			}
 			installedResources = append(installedResources, *dep)
 			continue
 		}
-		if dep.Name == "ctxpm" && isCtxpmReleaseVersion(dep.Version) {
+		if isCtxpmReleaseDependency(*dep) {
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "release", Name: dep.Name})
-			ctxpmReleaseTarget = canonicalCtxpmReleaseVersion(dep.Version)
+			if dep.IsLatestVersion() {
+				ctxpmReleaseTarget = manifest.DefaultDependencyVersion
+			} else {
+				ctxpmReleaseTarget = canonicalCtxpmReleaseVersion(dep.Version)
+			}
 			installedResources = append(installedResources, *dep)
-			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: dep.Name, Status: "release_pending", Version: dep.Version})
+			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: dep.Name, Status: "release_pending", Version: dep.EffectiveVersion()})
 			continue
 		}
 		if dep.Source == nil {
@@ -828,6 +859,19 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 			}
 			continue
 		}
+		if preStore != nil {
+			if cachedVer, ok := preStore.TakeCached(dep.Name); ok {
+				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "dependency", Name: dep.Name})
+				if err := ensureCompatibility(a.Root, m.Agents, *dep); err != nil {
+					emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: dep.Name, Status: "failed", Err: err})
+					return nil, err
+				}
+				actions = append(actions, InstallAction{Kind: "dependency", Name: dep.Name, Status: "cached", Version: cachedVer})
+				installedResources = append(installedResources, *dep)
+				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: dep.Name, Status: "cached", Version: cachedVer})
+				continue
+			}
+		}
 		if !opts.Force && overlayDependencyIsCurrent(a.Root, *dep, allResources, installState.Dependencies[dep.Name]) {
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "dependency", Name: dep.Name})
 			if err := ensureCompatibility(a.Root, m.Agents, *dep); err != nil {
@@ -840,7 +884,34 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 			continue
 		}
 		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "dependency", Name: dep.Name})
-		if dep.Name != "ctxpm" && strings.TrimSpace(dep.Version) != "" {
+		if dep.Name != "ctxpm" {
+			treeVersions := map[string]string{}
+			if dep.IsLatestVersion() && dep.Source.NormalizedType() != "git" {
+				resolved, err := a.resolveResource(ctx, *dep, resolveOptions{})
+				if err != nil {
+					emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: dep.Name, Status: "failed", Err: err})
+					return nil, err
+				}
+				if !opts.Force && overlayDependencyMatchesVersion(a.Root, *dep, resolved.Version, allResources, installState.Dependencies[dep.Name]) {
+					cachedVer := resolved.Version
+					resolved.Close()
+					if err := ensureCompatibility(a.Root, m.Agents, *dep); err != nil {
+						emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: dep.Name, Status: "failed", Err: err})
+						return nil, err
+					}
+					actions = append(actions, InstallAction{Kind: "dependency", Name: dep.Name, Status: "cached", Version: cachedVer})
+					installedResources = append(installedResources, *dep)
+					emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: dep.Name, Status: "cached", Version: cachedVer})
+					continue
+				}
+				if preStore == nil {
+					preStore = newPreResolvedStore()
+					defer preStore.CloseAll()
+					ctx = withPreResolvedStore(ctx, preStore)
+				}
+				preStore.Put(dep.Name, resolved.Version, resolved, nil)
+				treeVersions[dep.Name] = resolved.Version
+			}
 			preserve := map[string]bool{}
 			for _, member := range m.Dependencies {
 				if (opts.Only != "" && member.Name != opts.Only) || (opts.Type != "" && member.Type != opts.Type) || opts.SkipDependencies[member.Name] {
@@ -851,7 +922,7 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 			if err != nil {
 				return nil, err
 			}
-			if err := a.commitPreparedResourceTree(ctx, m, trees[0], map[string]string{}, &installState); err != nil {
+			if err := a.commitPreparedResourceTree(ctx, m, trees[0], treeVersions, &installState); err != nil {
 				return nil, fmt.Errorf("install resource tree %q: %w", dep.Name, err)
 			}
 			for _, member := range trees[0].Members {
@@ -862,9 +933,13 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 				if err := ensureCompatibility(a.Root, m.Agents, member); err != nil {
 					return nil, err
 				}
+				installedVersion := member.Version
+				if rec, ok := installState.Dependencies[member.Name]; ok && rec.Version != "" {
+					installedVersion = rec.Version
+				}
 				installedResources = append(installedResources, member)
-				actions = append(actions, InstallAction{Kind: "dependency", Name: member.Name, Status: "installed", Version: member.Version})
-				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: member.Name, Status: "installed", Version: member.Version})
+				actions = append(actions, InstallAction{Kind: "dependency", Name: member.Name, Status: "installed", Version: installedVersion})
+				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: member.Name, Status: "installed", Version: installedVersion})
 			}
 			continue
 		}
@@ -876,18 +951,20 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: dep.Name, Status: "failed", Err: err})
 			return nil, err
 		}
-		previousVersion := dep.Version
-		dep.Version = installed.Version
-		if previousVersion != dep.Version {
-			versionUpdates[dep.Name] = dep.Version
+		if !dep.IsLatestVersion() {
+			previousVersion := dep.Version
+			dep.Version = installed.Version
+			if previousVersion != dep.Version {
+				versionUpdates[dep.Name] = dep.Version
+			}
 		}
-		if err := recordInstalledDependency(a.Root, &installState, *dep); err != nil {
+		if err := recordInstalledDependencyVersion(a.Root, &installState, *dep, installed.Version); err != nil {
 			return nil, err
 		}
 		installStateChanged = true
-		actions = append(actions, InstallAction{Kind: "dependency", Name: dep.Name, Status: installed.Status, Version: dep.Version})
+		actions = append(actions, InstallAction{Kind: "dependency", Name: dep.Name, Status: installed.Status, Version: installed.Version})
 		installedResources = append(installedResources, *dep)
-		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: dep.Name, Status: installed.Status, Version: dep.Version})
+		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "dependency", Name: dep.Name, Status: installed.Status, Version: installed.Version})
 		if dep.Name == "ctxpm" {
 			cliPath := filepath.Join(a.Root, ".ctxpm/dependencies/skills/ctxpm/cli/ctxpm")
 			status, _ := prepareBundledCLI(ctx, cliPath, a.Root)
@@ -961,7 +1038,11 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 		if releaseResult.Status == "up_to_date" {
 			status = "installed_bundled"
 		}
-		actions = append(actions, InstallAction{Kind: "release", Name: "ctxpm", Status: status, Version: ctxpmReleaseTarget})
+		installedReleaseVersion := releaseResult.LatestVersion
+		if installedReleaseVersion == "" {
+			installedReleaseVersion = ctxpmReleaseTarget
+		}
+		actions = append(actions, InstallAction{Kind: "release", Name: "ctxpm", Status: status, Version: installedReleaseVersion})
 	}
 	if !opts.DryRun {
 		// A locked release may invoke an older CLI that recreates the old rules.
@@ -1027,7 +1108,7 @@ func (a *App) preResolvePendingGitDependencies(ctx context.Context, deps []manif
 		if opts.SkipDependencies[dep.Name] {
 			continue
 		}
-		if dep.Name == "ctxpm" && (opts.SkipCtxpmRelease || opts.BundledCtxpmRelease || isCtxpmReleaseVersion(dep.Version)) {
+		if dep.Name == "ctxpm" && (opts.SkipCtxpmRelease || opts.BundledCtxpmRelease || isCtxpmReleaseDependency(dep)) {
 			continue
 		}
 		if opts.Type != "" && dep.Type != opts.Type {
@@ -1065,14 +1146,14 @@ func (a *App) preResolvePendingGitDependencies(ctx context.Context, deps []manif
 		go func(g *gitRepoGroup) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			a.preResolveGitRepoGroup(ctx, g.url, g.deps, store)
+			a.preResolveGitRepoGroup(ctx, g.url, g.deps, opts.Force, allResources, state, store)
 		}(group)
 	}
 	wg.Wait()
 	return store
 }
 
-func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps []manifest.Resource, store *preResolvedStore) {
+func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps []manifest.Resource, force bool, allResources []manifest.Resource, state installState, store *preResolvedStore) {
 	type pendingItem struct {
 		dep             manifest.Resource
 		expectedVersion string
@@ -1082,7 +1163,7 @@ func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps [
 	items := make([]pendingItem, 0, len(deps))
 	targetVersions := make([]string, 0, len(deps))
 	for _, dep := range deps {
-		expected := strings.TrimSpace(dep.Version)
+		expected := normalizeTargetVersion(dep.Version)
 		item := pendingItem{
 			dep:             dep,
 			expectedVersion: expected,
@@ -1091,6 +1172,10 @@ func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps [
 			ghVer, isGH, err := a.resolveGitHubVersion(ctx, dep)
 			if err != nil {
 				store.Put(dep.Name, expected, nil, err)
+				continue
+			}
+			if isGH && !force && overlayDependencyMatchesVersion(a.Root, dep, ghVer, allResources, state.Dependencies[dep.Name]) {
+				store.PutCached(dep.Name, ghVer)
 				continue
 			}
 			item.githubVersion = ghVer
@@ -1124,6 +1209,19 @@ func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps [
 			store.Put(item.dep.Name, item.expectedVersion, nil, err)
 			continue
 		}
+		if !force && item.expectedVersion == "" && !item.isGitHub {
+			logPath := strings.TrimSpace(item.dep.Source.Path)
+			if logPath == "" {
+				logPath = "."
+			}
+			if pathCommit, logErr := runGit(ctx, "-C", cacheRepo, "log", "-1", "--format=%H", commit, "--", logPath); logErr == nil {
+				pathCommit = strings.TrimSpace(pathCommit)
+				if pathCommit != "" && overlayDependencyMatchesVersion(a.Root, item.dep, pathCommit, allResources, state.Dependencies[item.dep.Name]) {
+					store.PutCached(item.dep.Name, pathCommit)
+					continue
+				}
+			}
+		}
 		bucket, ok := bucketsByCommit[commit]
 		if !ok {
 			bucket = &commitBucket{commit: commit}
@@ -1152,6 +1250,20 @@ func (a *App) preResolveGitRepoGroup(ctx context.Context, repoURL string, deps [
 	}
 }
 
+func isCtxpmReleaseDependency(dep manifest.Resource) bool {
+	if dep.Name != "ctxpm" {
+		return false
+	}
+	if isCtxpmReleaseVersion(dep.Version) {
+		return true
+	}
+	if !dep.IsLatestVersion() || dep.Source == nil || dep.Source.NormalizedType() != "git" {
+		return false
+	}
+	owner, repo, ok := githubRepository(dep.Source.URL)
+	return ok && strings.EqualFold(owner, ctxpmReleaseGitHubOwner) && strings.EqualFold(repo, ctxpmReleaseGitHubRepo)
+}
+
 func shouldSyncEntrypointFromActiveCLI(m *manifest.Manifest, currentVersion string, bundledRelease bool, pendingRelease string) bool {
 	if bundledRelease {
 		return true
@@ -1160,7 +1272,7 @@ func shouldSyncEntrypointFromActiveCLI(m *manifest.Manifest, currentVersion stri
 		return false
 	}
 	ctxpm, ok := findDependency(m.Dependencies, "ctxpm")
-	if !ok || !isCtxpmReleaseVersion(ctxpm.Version) {
+	if !ok || ctxpm.IsLatestVersion() || !isCtxpmReleaseVersion(ctxpm.Version) {
 		return true
 	}
 	return canonicalCtxpmReleaseVersion(ctxpm.Version) == canonicalCtxpmReleaseVersion(currentVersion)
@@ -1252,8 +1364,12 @@ func (a *App) CheckUpdates(ctx context.Context, opts CheckUpdatesOptions) (*Chec
 		}, nil
 	}
 
+	installState := loadInstallState(a.Root)
+	allResources := append(append([]manifest.Resource(nil), m.Dependencies...), m.Packages...)
+	manifestFingerprint := checkManifestFingerprint(m, installState)
+
 	if !opts.Force && len(opts.Names) == 0 {
-		if cached, ok := maybeReuseCheckState(statePath, now, policy.Interval, checkManifestFingerprint(m)); ok {
+		if cached, ok := maybeReuseCheckState(statePath, now, policy.Interval, manifestFingerprint); ok {
 			cached.Policy = policy
 			ok = a.refreshCachedCtxpmCheck(cached, m, opts.CurrentVersion, boolValue(policy.IncludeSelf, true))
 			if ok {
@@ -1316,8 +1432,9 @@ func (a *App) CheckUpdates(ctx context.Context, opts CheckUpdatesOptions) (*Chec
 				if serialGit {
 					gitMu.Unlock()
 				}
+				currentVersion := installedDependencyVersion(a.Root, dep, allResources, installState.Dependencies[dep.Name])
 				item := DependencyUpdate{Name: dep.Name, Type: dep.Type, Path: dep.Path,
-					CurrentVersion: dep.Version, Compatibility: manifest.DerivedCompatibilityPaths(m.Agents, dep)}
+					CurrentVersion: currentVersion, Compatibility: manifest.DerivedCompatibilityPaths(m.Agents, dep)}
 				if dep.Source != nil {
 					item.SourceType = dep.Source.NormalizedType()
 				}
@@ -1325,7 +1442,7 @@ func (a *App) CheckUpdates(ctx context.Context, opts CheckUpdatesOptions) (*Chec
 					item.Status, item.Reason = "unresolved", err.Error()
 				} else {
 					item.LatestVersion, item.Status = version, "up_to_date"
-					if dep.Version != version {
+					if currentVersion != version {
 						item.Status = "update_available"
 					}
 				}
@@ -1343,7 +1460,7 @@ func (a *App) CheckUpdates(ctx context.Context, opts CheckUpdatesOptions) (*Chec
 	// discard otherwise valid remote results.
 	_ = githubScope.save()
 	result := &CheckUpdatesResult{
-		cacheFingerprint: checkManifestFingerprint(m),
+		cacheFingerprint: manifestFingerprint,
 		Status:           "checked",
 		CheckedAt:        now.Format(time.RFC3339),
 		Policy:           policy,
@@ -1364,7 +1481,9 @@ func (a *App) checkCtxpmDependency(ctx context.Context, dep manifest.Resource, a
 
 func ctxpmReleaseDependencyUpdate(dep manifest.Resource, agents []string, check *CtxpmReleaseCheck) DependencyUpdate {
 	installedVersion := strings.TrimSpace(dep.Version)
-	if isCtxpmReleaseVersion(installedVersion) {
+	if dep.IsLatestVersion() {
+		installedVersion = check.CurrentVersion
+	} else if isCtxpmReleaseVersion(installedVersion) {
 		installedVersion = canonicalCtxpmReleaseVersion(installedVersion)
 	}
 	return DependencyUpdate{
@@ -1495,13 +1614,14 @@ func (a *App) Update(ctx context.Context, opts UpdateOptions) (out *UpdateResult
 	if !opts.All {
 		names = opts.Names
 	}
+	installState := loadInstallState(a.Root)
 	var check *CheckUpdatesResult
 	if !opts.Refresh {
 		interval := m.UpdatePolicy.Interval
 		if interval == "" {
 			interval = manifest.DefaultPolicy().Interval
 		}
-		cached, ok := maybeReuseCheckState(filepath.Join(a.Root, ".ctxpm", "state", "update-checks.json"), time.Now().UTC(), interval, checkManifestFingerprint(m))
+		cached, ok := maybeReuseCheckState(filepath.Join(a.Root, ".ctxpm", "state", "update-checks.json"), time.Now().UTC(), interval, checkManifestFingerprint(m, installState))
 		includeSelf := boolValue(m.UpdatePolicy.IncludeSelf, true) || containsString(names, "ctxpm")
 		if ok && a.refreshCachedCtxpmCheck(cached, m, opts.CurrentVersion, includeSelf) {
 			available := make(map[string]bool, len(cached.Dependencies))
@@ -1524,7 +1644,7 @@ func (a *App) Update(ctx context.Context, opts UpdateOptions) (out *UpdateResult
 			return nil, err
 		}
 	}
-	initialFingerprint := checkManifestFingerprint(m)
+	initialFingerprint := checkManifestFingerprint(m, installState)
 	byName := map[string]DependencyUpdate{}
 	for _, item := range check.Dependencies {
 		byName[item.Name] = item
@@ -1546,7 +1666,6 @@ func (a *App) Update(ctx context.Context, opts UpdateOptions) (out *UpdateResult
 	}
 	result := &UpdateResult{Status: ternary(opts.DryRun, "dry_run", "applied")}
 	active := map[string]bool{}
-	installState := loadInstallState(a.Root)
 	ctxpmSelected := targets["ctxpm"]
 	selected := map[string]bool{}
 	versions := map[string]string{}
@@ -1563,7 +1682,7 @@ func (a *App) Update(ctx context.Context, opts UpdateOptions) (out *UpdateResult
 			selected[dep.Name] = true
 			versions[dep.Name] = item.LatestVersion
 			if opts.DryRun {
-				result.Applied = append(result.Applied, UpdateAction{Name: dep.Name, Status: "would_update", CurrentVersion: dep.Version, LatestVersion: item.LatestVersion})
+				result.Applied = append(result.Applied, UpdateAction{Name: dep.Name, Status: "would_update", CurrentVersion: item.CurrentVersion, LatestVersion: item.LatestVersion})
 			}
 		case "up_to_date":
 			result.Skipped = append(result.Skipped, UpdateAction{Name: dep.Name, Status: "up_to_date"})
@@ -1611,7 +1730,7 @@ func (a *App) Update(ctx context.Context, opts UpdateOptions) (out *UpdateResult
 			if err != nil {
 				return nil, err
 			}
-			if checkManifestFingerprint(currentManifest) != initialFingerprint {
+			if checkManifestFingerprint(currentManifest, installState) != initialFingerprint {
 				return nil, errors.New("manifest changed since the update plan was created; run the update again")
 			}
 			treeVersions := map[string]string{}
@@ -1620,14 +1739,14 @@ func (a *App) Update(ctx context.Context, opts UpdateOptions) (out *UpdateResult
 				if v, ok := versions[member.Name]; ok {
 					active[member.Name] = true
 					treeVersions[member.Name] = v
-					oldVersions[member.Name] = member.Version
+					oldVersions[member.Name] = byName[member.Name].CurrentVersion
 					emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "dependency", Name: member.Name})
 				}
 			}
 			if err := a.commitPreparedResourceTree(ctx, m, tree, treeVersions, &installState); err != nil {
 				return nil, fmt.Errorf("update resource tree %q: %w", tree.Root.Name, err)
 			}
-			initialFingerprint = checkManifestFingerprint(m)
+			initialFingerprint = checkManifestFingerprint(m, installState)
 			for _, member := range tree.Members {
 				if v, ok := treeVersions[member.Name]; ok {
 					delete(active, member.Name)
@@ -1837,7 +1956,7 @@ func checkAgentEnrollment(root, agent string, m *manifest.Manifest) *AgentEnroll
 	recognized := manifest.IsKnownAgent(agent)
 
 	enrolled := false
-	for _, a := range m.Agents {
+	for _, a := range m.EffectiveAgents() {
 		if manifest.NormalizeAgent(a) == canonical {
 			enrolled = true
 			break
@@ -2463,11 +2582,20 @@ type cachedCheckState struct {
 	Dependencies    []DependencyUpdate `json:"dependencies"`
 }
 
-func checkManifestFingerprint(m *manifest.Manifest) string {
+func checkManifestFingerprint(m *manifest.Manifest, state installState) string {
+	latestInstalled := map[string]string{}
+	for _, dep := range m.Dependencies {
+		if dep.IsLatestVersion() {
+			if rec, ok := state.Dependencies[dep.Name]; ok && rec.Version != "" {
+				latestInstalled[dep.Name] = rec.Version
+			}
+		}
+	}
 	data, _ := json.Marshal(struct {
-		Agents       []string
-		Dependencies []manifest.Resource
-	}{m.Agents, m.Dependencies})
+		Agents          []string
+		Dependencies    []manifest.Resource
+		LatestInstalled map[string]string
+	}{m.EffectiveAgents(), m.Dependencies, latestInstalled})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 

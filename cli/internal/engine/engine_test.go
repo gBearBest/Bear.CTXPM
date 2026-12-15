@@ -288,8 +288,8 @@ func TestInitCreatesV2Manifest(t *testing.T) {
 	if ctxpm.Name != "ctxpm" || ctxpm.Layout != manifest.LayoutDir || ctxpm.Entry != "SKILL.md" {
 		t.Fatalf("ctxpm dependency = %+v", ctxpm)
 	}
-	if ctxpm.Version != "v1.2.3" {
-		t.Fatalf("ctxpm release version = %q, want v1.2.3", ctxpm.Version)
+	if ctxpm.Version != "" || ctxpm.EffectiveVersion() != manifest.DefaultDependencyVersion {
+		t.Fatalf("ctxpm release version = %q (effective %q), want omitted/latest", ctxpm.Version, ctxpm.EffectiveVersion())
 	}
 	if ctxpm.Source == nil || ctxpm.Source.Path != "resources/skills/ctxpm" || ctxpm.Source.Ref != "latest" || ctxpm.Source.Entry != "SKILL.md" {
 		t.Fatalf("ctxpm source = %+v", ctxpm.Source)
@@ -378,19 +378,26 @@ func TestInitUpdatesGitignoreForExistingCompatibilityPaths(t *testing.T) {
 	}
 }
 
-func TestInitDefaultsToGenericWhenAgentOmitted(t *testing.T) {
+func TestInitDefaultsToAllAgentsWhenAgentOmitted(t *testing.T) {
 	root := t.TempDir()
 	app := New(root)
 	result, err := app.Init(InitOptions{})
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
-	if result.Agent != "generic" || result.EntrypointFile != "AGENTS.md" {
+	if result.Agent != manifest.AllAgentsProfile || result.EntrypointFile != "AGENTS.md" {
 		t.Fatalf("Init() result = %+v", result)
+	}
+	loaded, _, err := manifest.Load(root)
+	if err != nil {
+		t.Fatalf("manifest.Load() error = %v", err)
+	}
+	if len(loaded.Agents) != 0 || !manifest.IsAllAgents(loaded.Agents) {
+		t.Fatalf("loaded.Agents = %v, want omitted (all)", loaded.Agents)
 	}
 }
 
-func TestInitDetectsExistingClaudeEntrypointWhenAgentOmitted(t *testing.T) {
+func TestInitMigratesExistingClaudeEntrypointWhenAgentOmitted(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "CLAUDE.md"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -400,7 +407,7 @@ func TestInitDetectsExistingClaudeEntrypointWhenAgentOmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
-	if result.Agent != "claude-code" || result.EntrypointFile != "AGENTS.md" {
+	if result.Agent != manifest.AllAgentsProfile || result.EntrypointFile != "AGENTS.md" {
 		t.Fatalf("Init() result = %+v", result)
 	}
 	if got := readFileForTest(t, filepath.Join(root, "AGENTS.md")); got != "hello\n\n"+manifest.ManagedEntrypoint()+"\n" {
@@ -422,12 +429,9 @@ func TestInitGuidesMergeWhenMultipleLegacyEntrypointsExist(t *testing.T) {
 	}
 
 	app := New(root)
-	result, err := app.Init(InitOptions{})
-	if err != nil {
-		t.Fatalf("Init() error = %v", err)
-	}
-	if !containsIssue(result.Warnings, "merge any unique instructions into .ctxpm/AGENTS.md") {
-		t.Fatalf("Init() warnings = %v", result.Warnings)
+	_, err := app.Init(InitOptions{})
+	if err == nil || !strings.Contains(err.Error(), "merge any unique instructions into .ctxpm/AGENTS.md") {
+		t.Fatalf("Init() error = %v, want merge guidance", err)
 	}
 }
 
@@ -705,7 +709,7 @@ func TestDetectAgentEnrollmentWarnsOnUnknownAgent(t *testing.T) {
 	}
 }
 
-func TestInitDetectsGeminiEntrypointWhenAgentOmitted(t *testing.T) {
+func TestInitMigratesGeminiEntrypointWhenAgentOmitted(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "GEMINI.md"), []byte("gemini config\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -715,7 +719,7 @@ func TestInitDetectsGeminiEntrypointWhenAgentOmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
-	if result.Agent != "gemini-cli" || result.EntrypointFile != "AGENTS.md" {
+	if result.Agent != manifest.AllAgentsProfile || result.EntrypointFile != "AGENTS.md" {
 		t.Fatalf("Init() result agent=%q entrypoint=%q", result.Agent, result.EntrypointFile)
 	}
 	if target, err := os.Readlink(filepath.Join(root, "GEMINI.md")); err != nil {
@@ -1320,8 +1324,12 @@ func TestInstallCopiesMultiFileURLDependencyAndUpdatesVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("manifest.Load() error = %v", err)
 	}
-	if !strings.HasPrefix(loaded.Dependencies[0].Version, manifest.VersionPrefixSHA256Tree) {
-		t.Fatalf("manifest version = %q", loaded.Dependencies[0].Version)
+	if loaded.Dependencies[0].Version != "" {
+		t.Fatalf("manifest version = %q, want omitted (default latest)", loaded.Dependencies[0].Version)
+	}
+	installedRecord := loadInstallState(root).Dependencies["reviewer"]
+	if !strings.HasPrefix(installedRecord.Version, manifest.VersionPrefixSHA256Tree) {
+		t.Fatalf("installed state version = %q", installedRecord.Version)
 	}
 }
 
@@ -1334,6 +1342,7 @@ func TestInstallSkipsCurrentDependencyAndRepairsModifiedContent(t *testing.T) {
 	}))
 	defer server.Close()
 
+	contentHash := manifest.VersionPrefixSHA256 + hexSHA256([]byte("# reviewer\n"))
 	writeManifestForTest(t, root, &manifest.Manifest{
 		Version: manifest.CurrentManifestVersion,
 		Project: manifest.Project{Name: "sample"},
@@ -1341,7 +1350,8 @@ func TestInstallSkipsCurrentDependencyAndRepairsModifiedContent(t *testing.T) {
 		Dependencies: []manifest.Resource{{
 			Name: "reviewer", Type: "rule", Layout: manifest.LayoutFile,
 			Path: ".ctxpm/dependencies/rules/reviewer.md", Entry: "reviewer.md",
-			Source: &manifest.Source{Type: "url", URL: server.URL, Entry: "reviewer.md"},
+			Source:  &manifest.Source{Type: "url", URL: server.URL, Entry: "reviewer.md"},
+			Version: contentHash,
 		}},
 	})
 
@@ -2095,7 +2105,7 @@ func TestCheckUpdatesRechecksLocalSelfBundleWhenRemoteResultIsCached(t *testing.
 		t.Fatal(err)
 	}
 	if err := writeCheckState(statePath, &CheckUpdatesResult{
-		cacheFingerprint: checkManifestFingerprint(m),
+		cacheFingerprint: checkManifestFingerprint(m, loadInstallState(root)),
 		Status:           "checked",
 		CheckedAt:        time.Now().UTC().Format(time.RFC3339),
 		Dependencies: []DependencyUpdate{{

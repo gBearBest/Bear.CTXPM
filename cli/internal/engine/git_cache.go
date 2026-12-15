@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gBearBest/Bear.CTXPM/cli/internal/manifest"
 	"github.com/gBearBest/Bear.CTXPM/cli/internal/source"
 )
 
@@ -80,7 +81,7 @@ func (a *App) gitCacheRepositoryForVersions(ctx context.Context, sourceURL strin
 		missingPinned := false
 		for _, version := range targetVersions {
 			version = strings.TrimSpace(version)
-			if version == "" {
+			if manifest.IsLatestVersion(version) {
 				allPinnedAndPresent = false
 				continue
 			}

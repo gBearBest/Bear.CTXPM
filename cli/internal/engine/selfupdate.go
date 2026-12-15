@@ -134,7 +134,7 @@ func (a *App) bundledSkillStatus(currentVersion string) string {
 	if !ok {
 		return "missing"
 	}
-	if isCtxpmReleaseVersion(currentVersion) && canonicalCtxpmReleaseVersion(dep.Version) != currentVersion {
+	if !dep.IsLatestVersion() && isCtxpmReleaseVersion(currentVersion) && canonicalCtxpmReleaseVersion(dep.Version) != currentVersion {
 		return "update_available"
 	}
 	root := filepath.Join(a.Root, ".ctxpm", "dependencies", "skills", "ctxpm")
@@ -250,6 +250,13 @@ func (a *App) InstallCtxpmRelease(ctx context.Context, opts CtxpmReleaseUpdateOp
 		currentVersion = canonicalCtxpmReleaseVersion(readCurrentVersion())
 	}
 	targetVersion := canonicalCtxpmReleaseVersion(opts.Version)
+	if targetVersion == "" || targetVersion == manifest.DefaultDependencyVersion {
+		latest, err := fetchLatestReleaseTag(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch latest version: %w", err)
+		}
+		targetVersion = canonicalCtxpmReleaseVersion(latest)
+	}
 	if !isCtxpmReleaseVersion(targetVersion) {
 		return nil, fmt.Errorf("invalid ctxpm release version %q", targetVersion)
 	}
@@ -424,8 +431,16 @@ func synchronizeBundleWithUpdatedCLI(ctx context.Context, executable, projectRoo
 		return fmt.Errorf("updated CLI install failed: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	if isCtxpmReleaseVersion(expectedVersion) {
-		if _, err := manifest.UpdateResourceVersions(projectRoot, map[string]string{"ctxpm": canonicalCtxpmReleaseVersion(expectedVersion)}); err != nil {
-			return fmt.Errorf("could not record the installed ctxpm release: %w", err)
+		shouldPin := true
+		if m, _, loadErr := manifest.Load(projectRoot); loadErr == nil {
+			if dep, ok := findDependency(m.Dependencies, "ctxpm"); ok && dep.IsLatestVersion() {
+				shouldPin = false
+			}
+		}
+		if shouldPin {
+			if _, err := manifest.UpdateResourceVersions(projectRoot, map[string]string{"ctxpm": canonicalCtxpmReleaseVersion(expectedVersion)}); err != nil {
+				return fmt.Errorf("could not record the installed ctxpm release: %w", err)
+			}
 		}
 	}
 	return verifyInstalledCtxpmRelease(executable, projectRoot, expectedVersion)
@@ -446,7 +461,7 @@ func verifyInstalledCtxpmRelease(executable, projectRoot, expectedVersion string
 	if !ok {
 		return errors.New("ctxpm dependency is missing after release installation")
 	}
-	if canonicalCtxpmReleaseVersion(dep.Version) != canonicalCtxpmReleaseVersion(expectedVersion) {
+	if !dep.IsLatestVersion() && canonicalCtxpmReleaseVersion(dep.Version) != canonicalCtxpmReleaseVersion(expectedVersion) {
 		return fmt.Errorf("ctxpm manifest version is %q, expected %q", dep.Version, canonicalCtxpmReleaseVersion(expectedVersion))
 	}
 	return nil

@@ -32,12 +32,33 @@ type preResolvedEntry struct {
 }
 
 type preResolvedStore struct {
-	mu    sync.Mutex
-	items map[string]preResolvedEntry
+	mu     sync.Mutex
+	items  map[string]preResolvedEntry
+	cached map[string]string
 }
 
 func newPreResolvedStore() *preResolvedStore {
-	return &preResolvedStore{items: make(map[string]preResolvedEntry)}
+	return &preResolvedStore{
+		items:  make(map[string]preResolvedEntry),
+		cached: make(map[string]string),
+	}
+}
+
+func (s *preResolvedStore) PutCached(name, version string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cached[name] = strings.TrimSpace(version)
+}
+
+func (s *preResolvedStore) TakeCached(name string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.cached[name]
+	if !ok {
+		return "", false
+	}
+	delete(s.cached, name)
+	return v, true
 }
 
 func withPreResolvedStore(ctx context.Context, store *preResolvedStore) context.Context {
@@ -98,14 +119,21 @@ func (r *resolvedResource) Close() {
 	}
 }
 
+func normalizeTargetVersion(version string) string {
+	if manifest.IsLatestVersion(version) {
+		return ""
+	}
+	return strings.TrimSpace(version)
+}
+
 func (a *App) resolveResource(ctx context.Context, resource manifest.Resource, opts resolveOptions) (*resolvedResource, error) {
 	if resource.Source == nil {
 		return nil, fmt.Errorf("resource %q has no source", resource.Name)
 	}
 	if store, _ := ctx.Value(preResolvedKey{}).(*preResolvedStore); store != nil {
-		expected := strings.TrimSpace(opts.VersionOverride)
+		expected := normalizeTargetVersion(opts.VersionOverride)
 		if expected == "" && opts.UseRecordedVersion {
-			expected = strings.TrimSpace(resource.Version)
+			expected = normalizeTargetVersion(resource.Version)
 		}
 		if res, err, ok := store.Take(resource.Name, expected); ok {
 			return res, err
@@ -124,7 +152,7 @@ func (a *App) resolveResource(ctx context.Context, resource manifest.Resource, o
 }
 
 func resolveGitCommit(ctx context.Context, cacheRepo string, resource manifest.Resource, targetVersion string) (string, error) {
-	commit := strings.TrimSpace(targetVersion)
+	commit := normalizeTargetVersion(targetVersion)
 	if commit != "" {
 		return commit, nil
 	}
@@ -189,9 +217,9 @@ func extractResolvedGitResource(ctx context.Context, cacheRepo, commit string, r
 }
 
 func (a *App) resolveGitResource(ctx context.Context, resource manifest.Resource, opts resolveOptions) (*resolvedResource, error) {
-	targetVersion := strings.TrimSpace(opts.VersionOverride)
+	targetVersion := normalizeTargetVersion(opts.VersionOverride)
 	if targetVersion == "" && opts.UseRecordedVersion {
-		targetVersion = strings.TrimSpace(resource.Version)
+		targetVersion = normalizeTargetVersion(resource.Version)
 	}
 	githubVersion := ""
 	isGitHub := false
@@ -531,9 +559,9 @@ func validateResolvedResource(localPath string, resource manifest.Resource) erro
 }
 
 func ensureVersionMatches(version string, resource manifest.Resource, opts resolveOptions) error {
-	expected := strings.TrimSpace(opts.VersionOverride)
+	expected := normalizeTargetVersion(opts.VersionOverride)
 	if expected == "" && opts.UseRecordedVersion {
-		expected = strings.TrimSpace(resource.Version)
+		expected = normalizeTargetVersion(resource.Version)
 	}
 	if expected != "" && expected != version {
 		return fmt.Errorf("resolved content for %s does not match expected version %s", resource.Name, expected)

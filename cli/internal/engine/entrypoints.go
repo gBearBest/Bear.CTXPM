@@ -174,7 +174,7 @@ func validateManagedEntrypoints(root string, m *manifest.Manifest) []string {
 
 func entrypointAgents(m *manifest.Manifest) []string {
 	seen := map[string]bool{}
-	for _, agent := range m.Agents {
+	for _, agent := range m.EffectiveAgents() {
 		if trimmed := strings.TrimSpace(agent); trimmed != "" {
 			seen[trimmed] = true
 		}
