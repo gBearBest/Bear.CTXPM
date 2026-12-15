@@ -156,13 +156,23 @@ func resolveGitCommit(ctx context.Context, cacheRepo string, resource manifest.R
 	if commit != "" {
 		return commit, nil
 	}
+	branch := strings.TrimSpace(resource.Source.Ref)
 	ref := "refs/remotes/origin/HEAD^{commit}"
-	if branch := strings.TrimSpace(resource.Source.Ref); branch != "" {
+	if branch != "" {
 		ref = "refs/remotes/origin/" + branch + "^{commit}"
 	}
 	commit, err := runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", ref)
-	if err != nil && strings.TrimSpace(resource.Source.Ref) != "" {
-		commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", strings.TrimSpace(resource.Source.Ref)+"^{commit}")
+	if err != nil && branch != "" {
+		commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", branch+"^{commit}")
+	}
+	if err != nil && branch != "" && isShallowGitRepo(cacheRepo) {
+		// Shallow single-branch clones only fetch the default branch initially;
+		// fetch the requested branch or tag on demand.
+		if _, fetchErr := runGit(ctx, "-C", cacheRepo, "fetch", "--quiet", "--filter=blob:none", "--depth=1", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch); fetchErr == nil {
+			commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", "refs/remotes/origin/"+branch+"^{commit}")
+		} else if _, fetchErr := runGit(ctx, "-C", cacheRepo, "fetch", "--quiet", "--filter=blob:none", "--depth=1", "origin", branch); fetchErr == nil {
+			commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+		}
 	}
 	if err != nil {
 		return "", err
@@ -445,23 +455,60 @@ func (a *App) resolveURLResource(ctx context.Context, resource manifest.Resource
 		cleanup()
 		return nil, err
 	}
-	for _, file := range files {
-		ref, err := url.Parse(file)
+	const maxURLFileConcurrency = 8
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	defer cancelFetch()
+
+	type fileFetchResult struct {
+		file    string
+		content []byte
+		err     error
+	}
+	results := make([]fileFetchResult, len(files))
+	sem := make(chan struct{}, maxURLFileConcurrency)
+	var wg sync.WaitGroup
+	for i, file := range files {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, rel string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if fetchCtx.Err() != nil {
+				results[idx] = fileFetchResult{file: rel, err: fetchCtx.Err()}
+				return
+			}
+			ref, err := url.Parse(rel)
+			if err != nil {
+				results[idx] = fileFetchResult{file: rel, err: err}
+				cancelFetch()
+				return
+			}
+			content, err := fetchURL(fetchCtx, baseURL.ResolveReference(ref).String())
+			if err != nil {
+				results[idx] = fileFetchResult{file: rel, err: err}
+				cancelFetch()
+				return
+			}
+			results[idx] = fileFetchResult{file: rel, content: content}
+		}(i, file)
+	}
+	wg.Wait()
+
+	for _, res := range results {
+		if res.err != nil {
+			cleanup()
+			return nil, res.err
+		}
+		target, err := secureArchivePath(tmpDir, res.file)
 		if err != nil {
 			cleanup()
 			return nil, err
 		}
-		content, err := fetchURL(ctx, baseURL.ResolveReference(ref).String())
-		if err != nil {
-			cleanup()
-			return nil, err
-		}
-		target := filepath.Join(tmpDir, filepath.FromSlash(file))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			cleanup()
 			return nil, err
 		}
-		if err := os.WriteFile(target, content, 0o644); err != nil {
+		if err := os.WriteFile(target, res.content, 0o644); err != nil {
 			cleanup()
 			return nil, err
 		}

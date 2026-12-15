@@ -62,7 +62,12 @@ func (a *App) gitCacheRepositoryForVersions(ctx context.Context, sourceURL strin
 	}
 
 	if _, err := os.Stat(filepath.Join(cacheRepo, ".git")); errors.Is(err, os.ErrNotExist) {
-		if _, err := runGit(ctx, "clone", "--filter=blob:none", "--no-checkout", "--quiet", sourceURL, cacheRepo); err != nil {
+		cloneArgs := []string{"clone", "--filter=blob:none", "--no-checkout", "--quiet"}
+		if canShallowCloneGitRepo(sourceURL, targetVersions) {
+			cloneArgs = append(cloneArgs, "--depth=1", "--no-single-branch")
+		}
+		cloneArgs = append(cloneArgs, sourceURL, cacheRepo)
+		if _, err := runGit(ctx, cloneArgs...); err != nil {
 			release()
 			return "", nil, decorateGitSSHError(sourceURL, err)
 		}
@@ -92,7 +97,14 @@ func (a *App) gitCacheRepositoryForVersions(ctx context.Context, sourceURL strin
 			}
 		}
 		if !allPinnedAndPresent && (!alreadyFetched || missingPinned) {
-			if _, err := runGit(ctx, "-C", cacheRepo, "fetch", "--quiet", "--filter=blob:none", "origin"); err != nil {
+			fetchArgs := []string{"-C", cacheRepo, "fetch", "--quiet", "--filter=blob:none"}
+			if missingPinned && isShallowGitRepo(cacheRepo) {
+				fetchArgs = append(fetchArgs, "--unshallow")
+			} else if !missingPinned && isShallowGitRepo(cacheRepo) && canShallowCloneGitRepo(sourceURL, targetVersions) {
+				fetchArgs = append(fetchArgs, "--depth=1")
+			}
+			fetchArgs = append(fetchArgs, "origin")
+			if _, err := runGit(ctx, fetchArgs...); err != nil {
 				release()
 				return "", nil, decorateGitSSHError(sourceURL, err)
 			}
@@ -104,6 +116,33 @@ func (a *App) gitCacheRepositoryForVersions(ctx context.Context, sourceURL strin
 		}
 	}
 	return cacheRepo, release, nil
+}
+
+func canShallowCloneGitRepo(sourceURL string, targetVersions []string) bool {
+	if _, _, ok := githubRepository(sourceURL); !ok {
+		return false
+	}
+	for _, version := range targetVersions {
+		if !manifest.IsLatestVersion(version) {
+			return false
+		}
+	}
+	return true
+}
+
+func isShallowGitRepo(cacheRepo string) bool {
+	_, err := os.Stat(filepath.Join(cacheRepo, ".git", "shallow"))
+	return err == nil
+}
+
+func ensureFullGitHistory(ctx context.Context, cacheRepo, sourceURL string) error {
+	if !isShallowGitRepo(cacheRepo) {
+		return nil
+	}
+	if _, err := runGit(ctx, "-C", cacheRepo, "fetch", "--unshallow", "--quiet", "--filter=blob:none", "origin"); err != nil {
+		return decorateGitSSHError(sourceURL, err)
+	}
+	return nil
 }
 
 // Materialize the selected path's missing blobs in the promisor cache before
