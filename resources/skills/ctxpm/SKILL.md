@@ -50,7 +50,7 @@ Rules:
 
 ## Compatibility Exposure
 
-After installing the canonical root, the tool exposes it through every confirmed agent's default skill discovery directory via compatibility symlinks. No explicit `compatibility` field is needed in `ctxpm.yaml` — paths are derived automatically from the declared `agents`.
+After installing the canonical root, the tool exposes it through every enrolled agent's default skill discovery directory via compatibility symlinks. No explicit `compatibility` field is needed in `ctxpm.yaml` — paths are derived automatically from `agents` (defaulting to `all` recognized agents when `agents` is omitted or `all`).
 
 Example derived link for a project with `agents: [generic]`:
 
@@ -79,7 +79,6 @@ dependencies:
       path: resources/skills/ctxpm
       entry: SKILL.md
       ref: latest
-    version: v0.1.14
 ```
 
 Rules:
@@ -87,11 +86,13 @@ Rules:
 - Do not model the bundled `ctxpm` skill as a single-file URL dependency.
 - Register the full skill directory as the resource root.
 - Treat the registered `ctxpm` dependency as the complete ctxpm release unit. Updating it upgrades the CLI, bundled skill, and managed entrypoint together.
-- Record the normalized GitHub Release tag, such as `v0.1.14`, as the ctxpm dependency version.
+- `version` defaults to `latest` (omitted by `ctxpm init`), or can be pinned to a normalized GitHub Release tag such as `v0.1.14`.
 
 ## Version Rules
 
-External dependency versions must describe the resolved resource root:
+Dependency `version` defaults to `latest` when omitted (`ctxpm add` and `ctxpm init` omit `version`). Floating `latest` dependencies track the newest upstream revision in `.ctxpm/state/installed.json` without rewriting `ctxpm.yaml`.
+
+When pinned (or when recording resolved versions in local state), versions must describe the resolved resource root:
 
 - The special `ctxpm` release unit uses its normalized GitHub Release tag (`vX.Y.Z`).
 - Git resources use the full commit SHA of the latest commit that changed `source.path` at or before the installed checkout.
@@ -129,7 +130,7 @@ Run `ctxpm detect` on a shorter cadence than `ctxpm check-updates` so newly adde
 
 If the CLI is unavailable, follow the same protocol manually instead of inventing a partial workflow.
 
-Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; `ctxpm update --all` includes it when an update is available. Every `ctxpm install` installs the ctxpm Release locked in `ctxpm.yaml`, restores its complete skill snapshot and managed entrypoint from that Release binary, and keeps its CLI beside the skill without changing a separate global installation.
+Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; `ctxpm update --all` includes it when an update is available. `ctxpm install` restores pinned `ctxpm` releases or syncs `latest` `ctxpm` dependencies to the latest stable Release, restoring its complete skill snapshot and managed entrypoint from that Release binary without changing a separate global installation.
 
 ## Conversational Maintenance Workflow
 

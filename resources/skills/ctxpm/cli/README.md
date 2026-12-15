@@ -34,7 +34,7 @@ ctxpm init [--agent <profile>] [--project-name <name>] [--force] [--dry-run]
 
 | Flag | Description |
 |---|---|
-| `--agent` | Primary agent profile (e.g. `codex`, `claude-code`, `gemini-cli`, `cursor`, `kiro`, `opencode`, `grok`). Defaults to auto-detected agent or `generic`. |
+| `--agent` | Agent profile to enroll (e.g. `all`, `codex`, `claude-code`, `antigravity`, `gemini-cli`, `cursor`, `windsurf`, `kiro`, `opencode`, `grok`). Defaults to `all` (omitting `agents` in `ctxpm.yaml` to enroll all recognized agents). |
 | `--project-name` | Override the project name written into `ctxpm.yaml`. |
 | `--force` | Overwrite missing managed files when a manifest already exists. |
 | `--dry-run` | Report changes without writing files. |
@@ -45,7 +45,7 @@ Run once per project. Safe to re-run with `--force` to repair a partial initiali
 
 ## add
 
-Resolve an external AI resource from a URL, install it under `.ctxpm/dependencies/`, and register it in `ctxpm.yaml`.
+Resolve an external AI resource from a URL, install it under `.ctxpm/dependencies/`, and register it in `ctxpm.yaml` (omitting `version` so it defaults to `latest`, while recording the installed concrete version in `.ctxpm/state/installed.json`).
 
 ```
 ctxpm add <source-url> --type <type> [options]
@@ -108,7 +108,7 @@ Safe, read-only. Run after manual edits to `ctxpm.yaml` or after filesystem chan
 
 ## install
 
-Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Installation uses each dependency's recorded `version` as a lock: it does not check for or select newer upstream content. For the registered `ctxpm` dependency, install the exact Release tag recorded in the manifest and restore its CLI, complete embedded skill snapshot, and entrypoint template.
+Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Pinned dependencies restore their exact recorded `version`; dependencies with omitted `version` or `version: latest` check upstream and sync to the latest revision while keeping `ctxpm.yaml` unchanged. For the registered `ctxpm` dependency, `install` restores a pinned Release tag or syncs to the latest stable Release when tracking `latest`.
 
 ```
 ctxpm install [--type <type>] [--only <name>] [--force] [--dry-run] [--json]
@@ -328,12 +328,17 @@ source groups with group-level `type`/upstream `path` defaults, per-resource
 versions and overrides, and derived local paths. It is separate from `ctxpm
 migrate`, which relocates unmanaged resources.
 
-`--dry-run` returns the full preview without writing project files. Applying the
-migration uses the project write lock and recoverable transaction, preserves
-locked versions, and performs no network fetches or file moves. A registered
-ctxpm dependency must already have an installed Release CLI advertising 2.0
-support and matching the project's lock. Resolve unsupported legacy custom
-paths, unknown dependency sources, or target conflicts before conversion.
+`--dry-run` returns the full preview (including planned relocations, unpinned
+dependencies, and agent enrollment changes) without writing project files.
+Applying the migration uses the project write lock and recoverable transaction,
+performs no network fetches, omits `agents` (enrolling all recognized agents and
+syncing root entrypoints, compatibility links, and `.gitignore`), unpins
+dependencies to omitted (`latest`) while seeding `.ctxpm/state/installed.json`
+from previous concrete versions, and relocates non-standard dependency and
+package paths to their derived schema 2.0 paths. A registered ctxpm dependency
+must already have an installed CLI advertising 2.0 support (and matching the
+project's lock when pinned). Resolve unknown dependency sources or target
+conflicts before conversion.
 
 Existing 1.0 projects retain their schema during ordinary commands, and `init`
 continues to initialize 1.0. Upgrade the project CLI before explicitly converting.
