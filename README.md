@@ -36,7 +36,7 @@ Bear.CTXPM v0.1 is first a protocol, not a tool that must be installed. It focus
 
 ### dependency
 
-A `dependency` represents an external AI resource that the project depends on. It may come from an OCI registry, Git repository, local file path, or other future source types. Its content is not committed by default, but its logical declaration remains in `ctxpm.yaml`.
+A `dependency` represents an external AI resource that the project depends on. It may come from a Git repository, direct URL, archive, or other future source types. Its content is not committed by default, but its logical declaration remains in `ctxpm.yaml`.
 
 ### package
 
@@ -123,7 +123,7 @@ After creating or repairing an entrypoint, ctxpm removes its exact root-anchored
 
 ## Git Dependency Restoration
 
-`ctxpm.yaml` locks every external dependency to a specific version. `ctxpm install` restores those locked versions and uses ignored local state and Git object caches so unchanged dependencies are not fetched again. It does not discover or select newer upstream resources; use `ctxpm check-updates` and the confirmation-driven `ctxpm update` workflow for that.
+`ctxpm.yaml` declares each external dependency as either floating `latest` (default when `version` is omitted) or pinned to a concrete version. `ctxpm install` restores pinned versions and syncs floating `latest` dependencies to the newest upstream revision while using ignored local state (`.ctxpm/state/installed.json`) and Git object caches so unchanged dependencies are not fetched again. Use `ctxpm check-updates` and the confirmation-driven `ctxpm update` workflow to review and apply updates across dependencies (including advancing pinned versions).
 
 For GitHub resources, ctxpm can use existing GitHub CLI or Git credentials when checking for updates. Git must also have read access to install private resources.
 
@@ -149,16 +149,13 @@ Bear.CTXPM is suitable for projects that want to maintain AI resources over the 
 - Multiple AI agents need to read consistent resource entrypoints in the same project.
 - Teams want to establish AI resource management conventions without binding themselves to a specific toolchain.
 
-## Related Documents
-
-- [Installation instructions v0.1](INSTALL.md)
-
-### Compact manifests
+## Compact Manifests (Schema 2.0)
 
 Schema 2.0 groups dependencies by source and lets a group declare defaults such
-as `type: skill` and `path: skills/{name}`. Resources usually need only `name` and
-`version`; exceptional resources override the upstream path. Canonical local
-paths are derived. Individual resource versioning and updates stay independent.
+as `type: skill` and `path: skills/{name}`. Resources usually need only `name`
+(defaulting `version` to floating `latest`) or an optional pinned `version`;
+exceptional resources override the upstream path. Canonical local paths are
+derived, and individual resource versioning and updates stay independent.
 
 Existing projects and new `init` runs retain schema 1.0 until explicitly converted:
 
@@ -168,6 +165,13 @@ ctxpm manifest migrate --to 2.0 --dry-run
 ctxpm manifest migrate --to 2.0
 ```
 
-Upgrade the project-locked ctxpm CLI first. Conversion preserves installed versions
-and locations, performs no downloads, and rejects legacy paths it cannot represent.
+Upgrade the project-local ctxpm CLI first. Conversion performs no downloads; when
+applied, it omits `agents` (enrolling all recognized agents and syncing entrypoints,
+compatibility links, and `.gitignore`), unpins dependencies to omitted (`latest`)
+while seeding `.ctxpm/state/installed.json`, and relocates non-standard local paths
+to their derived schema 2.0 paths.
 See [the schema reference](resources/skills/ctxpm/ctxpm-yaml.md#schema-20-dependencies-grouped-by-source).
+
+## Related Documents
+
+- [Installation instructions v0.1](INSTALL.md)
