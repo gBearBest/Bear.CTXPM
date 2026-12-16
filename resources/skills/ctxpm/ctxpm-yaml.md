@@ -31,7 +31,7 @@ packages: []
 
 | Field | Required | Description |
 | --- | --- | --- |
-| `version` | Yes | Format version. Use `1.0`. |
+| `version` | Yes | Format version: `1.0` or `2.0`. |
 | `project.name` | Yes | Project name. |
 | `agents` | No | Enrolled agent profiles used by the project. Defaults to `all` (enrolling all recognized agents) when omitted or set to `all` / `[all]`. |
 | `update_policy` | No | Policy for conversational dependency update checks and confirmation-driven application. |
@@ -134,8 +134,8 @@ Rules:
 
 - `source.path` is the upstream resource root inside the repository.
 - `source.entry` is the upstream entry file relative to `source.path`.
-- `version` is the most recent commit SHA at or before the installed checkout that changed the resolved `source.path`.
-- For Git dependencies, `version` is path-scoped to the resource root and may differ from the checkout `HEAD` commit when later commits did not modify that resource path.
+- When pinned (or recorded in local state), `version` is the most recent commit SHA at or before the installed checkout that changed the resolved `source.path`.
+- For Git dependencies, that commit SHA is path-scoped to the resource root and may differ from the checkout `HEAD` commit when later commits did not modify that resource path.
 
 ### Single-File URL Source
 
@@ -157,7 +157,7 @@ Rules:
 
 - When `source.files` is omitted, the URL source is a single-file resource.
 - Single-file URL sources must use `layout: file`.
-- `version` must use `sha256:<hex>`.
+- When pinned (or recorded in local state), `version` must use `sha256:<hex>`.
 
 ### Multi-File URL Source
 
@@ -186,7 +186,7 @@ Rules:
 - `files` entries must be relative, must not be absolute, and must not contain `..`.
 - `source.entry` must be one of the listed files.
 - Multi-file URL sources must use `layout: dir`.
-- `version` must use `sha256tree:<hex>`.
+- When pinned (or recorded in local state), `version` must use `sha256tree:<hex>`.
 
 ### Archive Source
 
@@ -324,7 +324,7 @@ schema during ordinary lifecycle commands. To adopt grouping, use the explicit
 manifest migration command after upgrading the project's locked ctxpm release.
 
 ```yaml
-version: "2.0"
+version: 2.0
 project:
   name: example
 agents:

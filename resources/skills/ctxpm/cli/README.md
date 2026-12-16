@@ -7,9 +7,9 @@ The CLI binary lives alongside this file at `cli/ctxpm` relative to the skill ro
 ## Global notes
 
 - Commands that change managed resources accept `--dry-run` to report planned changes without writing files.
-- All commands accept `--json` to emit structured output suitable for parsing.
+- Most commands accept `--json` to emit structured output suitable for parsing (exceptions: `version` and `init`; `manifest capabilities` always emits JSON).
 - Commands that fetch remote content require network access: `add`, ordinary dependency installation, `check-updates`, and `update`.
-- Commands that only read local state are safe to run at any time: `list`, `validate`, `detect`, `memory search`.
+- Commands that only read local state are safe to run at any time: `list`, `validate`, `doctor`, `memory search`, `memory suggest`, `manifest capabilities`. (`detect` is read-only unless `--agent <profile>` auto-creates missing gitignored compatibility symlinks.)
 
 ---
 
@@ -158,7 +158,7 @@ Scan the project for AI resource files (skills, rules, prompts, memories, MCP co
 ctxpm detect [--agent <profile>] [--json]
 ```
 
-Safe, read-only. Run on a shorter cadence than `check-updates`. After reviewing the output, use `migrate` (with user confirmation) to bring detected resources under ctxpm management. In a conversational workflow, do not narrate a no-candidate result; continue the user's current request.
+Safe to run on a shorter cadence than `check-updates` (read-only except for creating missing gitignored compatibility symlinks when `--agent` is passed for an enrolled agent). After reviewing the output, use `migrate` (with user confirmation) to bring detected resources under ctxpm management. In a conversational workflow, do not narrate a no-candidate result; continue the user's current request.
 
 ---
 
@@ -227,8 +227,6 @@ Nested dependencies form an overlay: a parent supplies the base tree, and each c
 Each independent target tree is prepared and committed together with its manifest versions and installation state. An interrupted commit is recovered before the next project write; if files were modified after interruption, recovery stops and retains the backup for inspection. Separate trees in a batch can succeed independently. Compatibility links, entrypoints, and the ctxpm self-update release are handled separately from the resource-tree transaction.
 
 If a later tree fails, the command exits with an error and reports the dependencies already applied, those that failed, and those not run. JSON output contains the same partial result and an `error` field.
-
-The Git object cache uses a new directory and is rebuilt on first use after upgrading. The previous cache is left in place.
 
 ---
 

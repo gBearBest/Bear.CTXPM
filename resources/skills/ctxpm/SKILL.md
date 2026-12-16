@@ -38,6 +38,7 @@ Canonical install root:
   SKILL.md
   ctxpm-yaml.md
   cli/
+    README.md
     ctxpm
 ```
 
@@ -109,6 +110,7 @@ If the project-local CLI is unavailable, follow the managed entrypoint's recover
 
 When the companion CLI is available, prefer it for routine lifecycle operations:
 
+- `ctxpm init`
 - `ctxpm install`
 - `ctxpm doctor`
 - `ctxpm detect --agent <current-agent>`
@@ -119,6 +121,7 @@ When the companion CLI is available, prefer it for routine lifecycle operations:
 - `ctxpm check-updates`
 - `ctxpm update`
 - `ctxpm remove`
+- `ctxpm manifest capabilities` / `ctxpm manifest migrate`
 - `ctxpm memory search`
 - `ctxpm memory suggest`
 - `ctxpm memory capture`
@@ -144,7 +147,7 @@ After updating the `ctxpm` release unit, reload the updated skill and run `ctxpm
 
 ## Compact `ctxpm.yaml` Reference
 
-The complete schema is defined in [`ctxpm-yaml.md`](ctxpm-yaml.md). `SKILL.md` should tell agents to read that sibling file before editing `ctxpm.yaml`.
+The complete schema is defined in [`ctxpm-yaml.md`](ctxpm-yaml.md). Read that sibling file before editing `ctxpm.yaml`.
 
 Compact 1.0 example:
 
@@ -186,8 +189,8 @@ Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root
 
 1. Classify the resource as `dependency` or `package`.
 2. Install the canonical resource root under `.ctxpm/dependencies/` or `.ctxpm/packages/`.
-3. Record `layout`, `path`, and `entry`. Do not add a `compatibility` field — paths are derived automatically from `agents`.
-4. For dependencies, record `source` and `version`.
+3. Record the resource in `ctxpm.yaml` (in schema `1.0`, record `layout`, `path`, and `entry`; in schema `2.0`, local paths are derived and `layout`/`entry` are inferred when possible). Do not add a `compatibility` field — paths are derived automatically from `agents`.
+4. For dependencies, record `source`, and optionally pin `version` (omitting `version` defaults to floating `latest`).
 5. Repair compatibility exposure paths.
 6. Ensure `.gitignore` includes safe ignore rules for repaired compatibility paths.
 7. Run `ctxpm install` to repair the shared root entrypoint topology from the installed ctxpm Release's embedded template, and inspect drift with `ctxpm doctor`.
@@ -211,17 +214,14 @@ Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root
 ## Grouped Manifest Adoption
 
 Read the schema 2.0 section of [ctxpm-yaml.md](ctxpm-yaml.md) when a project uses
-`version: "2.0"` or requests a compact manifest. Dependencies are grouped by
+`version: 2.0` or requests a compact manifest. Dependencies are grouped by
 source; group `type` and upstream `path` are defaults, resource fields override
 them, and local paths are derived. Keep each resource's version independent.
 Do not expand compact groups during ordinary edits or confuse the new upstream
 `path` with schema 1.0's local `path`.
 
 Use `ctxpm manifest migrate --to 2.0 --dry-run` for a preview and the same command
-without `--dry-run` only after the user authorizes conversion. After updating
-`ctxpm` to a new release, run `--dry-run` and prompt the user if migration to
-schema `2.0` defaults (omitted `agents` enrolling `all` agents, omitted
-`version` tracking `latest`, and derived local paths) is available. Applying the
+without `--dry-run` only after explicit user confirmation. Applying the
 migration relocates non-standard paths, seeds `.ctxpm/state/installed.json`, and
 syncs entrypoints, compatibility links, and `.gitignore`. Check the installed
 CLI's capabilities first; an unsupported lock must be upgraded in `1.0` before
