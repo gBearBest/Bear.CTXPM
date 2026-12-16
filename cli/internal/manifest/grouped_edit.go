@@ -171,11 +171,21 @@ func marshalGrouped(m *Manifest) ([]byte, error) {
 		value any
 	}{{"version", m.Version}, {"project", m.Project}, {"agents", m.Agents}, {"update_policy", m.UpdatePolicy}} {
 		desired := nodeOf(pair.value)
+		if pair.key == "version" {
+			desired = versionNode(m.Version)
+		}
 		old := mappingValue(root, pair.key)
 		if old == nil && ((pair.key == "agents" && len(m.Agents) == 0) || (pair.key == "update_policy" && m.UpdatePolicy.Enabled == nil && m.UpdatePolicy.Interval == "" && m.UpdatePolicy.IncludeSelf == nil)) {
 			continue
 		}
+		if len(m.original) == 0 && pair.key == "version" {
+			putNode(root, pair.key, desired)
+			continue
+		}
 		if old != nil {
+			if pair.key == "version" && old.Kind == yaml.ScalarNode && old.Value == m.Version {
+				continue
+			}
 			var a, b any
 			if old.Decode(&a) == nil && desired.Decode(&b) == nil && reflect.DeepEqual(a, b) {
 				continue
@@ -650,7 +660,9 @@ func mergeMigratedDocument(raw, converted []byte, sourceIsGrouped bool) ([]byte,
 	}
 	dropNode(old, "agents")
 	dropNode(old, "entrypoints")
-	putNode(old, "version", nodeOf(GroupedManifestVersion))
+	if !sourceIsGrouped || scalarValue(old, "version") != GroupedManifestVersion {
+		putNode(old, "version", versionNode(GroupedManifestVersion))
+	}
 	putNode(old, "dependencies", mappingValue(next, "dependencies"))
 	putNode(old, "packages", mappingValue(next, "packages"))
 	return renderDocumentChanges(raw, old)
@@ -733,10 +745,14 @@ func mergeConvertedDocument(raw, converted []byte) ([]byte, error) {
 			}
 		}
 	}
-	putNode(old, "version", nodeOf(GroupedManifestVersion))
+	putNode(old, "version", versionNode(GroupedManifestVersion))
 	putNode(old, "dependencies", mappingValue(next, "dependencies"))
 	putNode(old, "packages", mappingValue(next, "packages"))
 	return renderDocumentChanges(raw, old)
+}
+
+func versionNode(v string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Value: v}
 }
 
 func sameNodeValue(a, b *yaml.Node) bool {

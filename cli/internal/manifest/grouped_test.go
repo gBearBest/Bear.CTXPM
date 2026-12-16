@@ -339,10 +339,17 @@ packages:
 	if strings.Count(string(data), "url:") != 1 {
 		t.Fatalf("source not grouped:\n%s", data)
 	}
-	for _, want := range []string{"x-root: keep", "x-extra: preserve", "# important", "team: retained"} {
+	for _, want := range []string{"version: 2.0\n", "x-root: keep", "x-extra: preserve", "# important", "team: retained"} {
 		if !strings.Contains(string(data), want) {
 			t.Fatal(want, string(data))
 		}
+	}
+	fresh, err := Marshal(&Manifest{Version: GroupedManifestVersion, Project: Project{Name: "fresh"}, Dependencies: []Resource{}, Packages: []Resource{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(fresh), "version: 2.0\n") {
+		t.Fatalf("fresh v2 marshal did not emit unquoted version: 2.0:\n%s", fresh)
 	}
 	again, err := ConvertGrouped(next)
 	if err != nil || string(again) != string(data) {
