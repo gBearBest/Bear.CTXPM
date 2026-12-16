@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -197,7 +196,7 @@ func hydrateGitSourcePaths(ctx context.Context, cacheRepo, commit string, source
 	if len(blobs) == 0 {
 		return nil
 	}
-	check := exec.CommandContext(ctx, "git", "-C", cacheRepo, "cat-file", "--batch-check")
+	check := gitCommand(ctx, "-C", cacheRepo, "cat-file", "--batch-check")
 	check.Stdin = strings.NewReader(strings.Join(blobs, "\n") + "\n")
 	output, err := check.Output()
 	if err != nil {
@@ -236,7 +235,7 @@ func hydrateGitBlobs(ctx context.Context, cacheRepo string, missing []string) er
 		}
 		chunk := missing[start:end]
 
-		cmd := exec.CommandContext(ctx, "git", "-C", cacheRepo,
+		cmd := gitCommand(ctx, "-C", cacheRepo,
 			"fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "--stdin", "origin")
 		cmd.Stdin = strings.NewReader(strings.Join(chunk, "\n") + "\n")
 		if _, err := cmd.CombinedOutput(); err == nil {
@@ -244,7 +243,7 @@ func hydrateGitBlobs(ctx context.Context, cacheRepo string, missing []string) er
 		}
 		// Fallback for remotes that disallow direct blob-OID wants.
 		for _, oid := range chunk {
-			fetch := exec.CommandContext(ctx, "git", "-C", cacheRepo, "cat-file", "blob", oid)
+			fetch := gitCommand(ctx, "-C", cacheRepo, "cat-file", "blob", oid)
 			fetch.Stdout = io.Discard
 			var stderr bytes.Buffer
 			fetch.Stderr = &stderr

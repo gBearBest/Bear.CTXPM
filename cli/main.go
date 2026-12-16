@@ -560,6 +560,8 @@ func printMaybeJSON(value any, jsonOutput bool) error {
 
 func writeProgressLine(w io.Writer, ev engine.ProgressEvent) {
 	switch ev.Phase {
+	case engine.ProgressResolve:
+		fmt.Fprintf(w, "resolving %s...\n", ev.Name)
 	case engine.ProgressStart:
 		fmt.Fprintf(w, "installing %s...\n", ev.Name)
 	case engine.ProgressDone:

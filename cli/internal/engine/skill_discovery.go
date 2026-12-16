@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"path"
 	"sort"
 	"strconv"
@@ -248,7 +247,7 @@ func readGitBlobsBatch(ctx context.Context, cacheRepo string, blobOIDs []string)
 		stdinBuf.WriteString(oid)
 		stdinBuf.WriteByte('\n')
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", cacheRepo, "cat-file", "--batch")
+	cmd := gitCommand(ctx, "-C", cacheRepo, "cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(stdinBuf.String())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

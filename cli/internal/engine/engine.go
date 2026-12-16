@@ -658,8 +658,9 @@ type InstallOptions struct {
 type ProgressPhase string
 
 const (
-	ProgressStart ProgressPhase = "start"
-	ProgressDone  ProgressPhase = "done"
+	ProgressStart   ProgressPhase = "start"
+	ProgressResolve ProgressPhase = "resolve"
+	ProgressDone    ProgressPhase = "done"
 )
 
 type ProgressEvent struct {
@@ -1046,6 +1047,7 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 		}
 	}
 	if !opts.DryRun && ctxpmReleaseTarget != "" {
+		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressResolve, Kind: "release", Name: "ctxpm"})
 		unlock()
 		ctx = context.WithValue(ctx, projectWriteKey{}, nil)
 		releaseResult, err := runCtxpmReleaseInstall(a, ctx, CtxpmReleaseUpdateOptions{
@@ -1053,6 +1055,7 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 			CurrentVersion: currentCtxpmVersion,
 		})
 		if err != nil {
+			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: "ctxpm", Status: "failed", Err: err})
 			return nil, fmt.Errorf("failed to install ctxpm release %s: %w", ctxpmReleaseTarget, err)
 		}
 		status := "installed_release"
@@ -1064,6 +1067,7 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 			installedReleaseVersion = ctxpmReleaseTarget
 		}
 		actions = append(actions, InstallAction{Kind: "release", Name: "ctxpm", Status: status, Version: installedReleaseVersion})
+		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: "ctxpm", Status: status, Version: installedReleaseVersion})
 	}
 	if !opts.DryRun {
 		// A locked release may invoke an older CLI that recreates the old rules.
@@ -1081,11 +1085,13 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 		} else if migrated {
 			actions = append(actions, InstallAction{Kind: "entrypoint", Name: ".gitignore", Status: "migrated"})
 		}
-		status, err := a.enableHooksByDefault(ctx)
-		if err != nil {
-			actions = append(actions, InstallAction{Kind: "hook", Name: "git hooks", Status: "failed"})
-		} else if status != "not_git_repository" {
-			actions = append(actions, InstallAction{Kind: "hook", Name: "git hooks", Status: status})
+		if shouldSyncEntrypointFromActiveCLI(m, currentCtxpmVersion, opts.BundledCtxpmRelease, ctxpmReleaseTarget) {
+			status, err := a.enableHooksByDefault(ctx)
+			if err != nil {
+				actions = append(actions, InstallAction{Kind: "hook", Name: "git hooks", Status: "failed"})
+			} else if status != "not_git_repository" {
+				actions = append(actions, InstallAction{Kind: "hook", Name: "git hooks", Status: status})
+			}
 		}
 	}
 	var removedLinks []string
@@ -1164,9 +1170,21 @@ func (a *App) preResolvePendingDependencies(ctx context.Context, deps []manifest
 	store := newPreResolvedStore()
 	sem := make(chan struct{}, maxGitInstallConcurrency)
 	var wg sync.WaitGroup
+	var progressMu sync.Mutex
+	emitResolve := func(name string) {
+		if opts.Progress == nil {
+			return
+		}
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressResolve, Kind: "dependency", Name: name})
+	}
 
 	for _, repoURL := range groupOrder {
 		group := groupsByURL[repoURL]
+		for _, dep := range group.deps {
+			emitResolve(dep.Name)
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(g *gitRepoGroup) {
@@ -1177,6 +1195,7 @@ func (a *App) preResolvePendingDependencies(ctx context.Context, deps []manifest
 	}
 	for _, dep := range nonGitDeps {
 		d := dep
+		emitResolve(d.Name)
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -2513,8 +2532,36 @@ func fetchURL(ctx context.Context, rawURL string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-func runGit(ctx context.Context, args ...string) (string, error) {
+func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = sanitizedGitEnv(os.Environ())
+	return cmd
+}
+
+func sanitizedGitEnv(environ []string) []string {
+	filtered := make([]string, 0, len(environ)+1)
+	hasTerminalPrompt := false
+	for _, entry := range environ {
+		key, _, found := strings.Cut(entry, "=")
+		if !found {
+			continue
+		}
+		switch key {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
+			continue
+		case "GIT_TERMINAL_PROMPT":
+			hasTerminalPrompt = true
+		}
+		filtered = append(filtered, entry)
+	}
+	if !hasTerminalPrompt {
+		filtered = append(filtered, "GIT_TERMINAL_PROMPT=0")
+	}
+	return filtered
+}
+
+func runGit(ctx context.Context, args ...string) (string, error) {
+	cmd := gitCommand(ctx, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s failed: %s", strings.Join(args, " "), strings.TrimSpace(string(output)))

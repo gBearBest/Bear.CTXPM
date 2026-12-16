@@ -121,6 +121,8 @@ func managedHookFiles() map[string]string {
 		hookMarker,
 		"repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0",
 		"[ -f \"$repo_root/ctxpm.yaml\" ] || exit 0",
+		"cd \"$repo_root\" || exit 0",
+		"unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES",
 		"project_cli=\"$repo_root/.ctxpm/dependencies/skills/ctxpm/cli/ctxpm\"",
 		"if [ -x \"$project_cli\" ]; then",
 		"  ctxpm_cli=$project_cli",
@@ -130,25 +132,30 @@ func managedHookFiles() map[string]string {
 		"  printf '%s\\n' 'ctxpm: automatic dependency install skipped because no ctxpm CLI is available' >&2",
 		"  exit 0",
 		"fi",
-		"if ! install_output=$(\"$ctxpm_cli\" install 2>&1); then",
+		"printf '%s\\n' 'ctxpm: syncing dependencies...' >&2",
+		"if ! GIT_TERMINAL_PROMPT=0 \"$ctxpm_cli\" install </dev/null >/dev/null; then",
 		"  printf '%s\\n' 'ctxpm: automatic dependency install failed; run ctxpm install manually for details' >&2",
-		"  printf '%s\\n' \"$install_output\" >&2",
 		"fi",
 		"exit 0",
 		"",
 	}, "\n")
-	forward := func(extra string) string {
+	forward := func(extra ...string) string {
 		lines := []string{"#!/bin/sh", hookMarker}
-		if extra != "" {
-			lines = append(lines, extra)
-		}
+		lines = append(lines, extra...)
 		lines = append(lines, "exec \"$(dirname \"$0\")/ctxpm-auto-install\"", "")
 		return strings.Join(lines, "\n")
 	}
 	return map[string]string{
 		"ctxpm-auto-install": helper,
-		"post-checkout":      forward(""),
-		"post-merge":         forward(""),
-		"post-rewrite":       forward("[ \"$1\" = \"rebase\" ] || exit 0"),
+		"post-checkout": forward(
+			"[ \"${3:-1}\" = \"1\" ] || exit 0",
+			"git_dir=$(git rev-parse --git-dir 2>/dev/null)",
+			"if [ -n \"$git_dir\" ]; then",
+			"  [ -d \"$git_dir/rebase-apply\" ] && exit 0",
+			"  [ -s \"$git_dir/rebase-merge/git-rebase-todo\" ] && exit 0",
+			"fi",
+		),
+		"post-merge":   forward(),
+		"post-rewrite": forward("[ \"$1\" = \"rebase\" ] || exit 0"),
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -305,7 +304,7 @@ func extractGitTreePath(ctx context.Context, cacheRepo, commit, sourcePath, dest
 		stdinBuf.WriteByte('\n')
 	}
 
-	cmd := exec.CommandContext(ctx, "git", "-C", cacheRepo, "cat-file", "--batch")
+	cmd := gitCommand(ctx, "-C", cacheRepo, "cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(stdinBuf.String())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

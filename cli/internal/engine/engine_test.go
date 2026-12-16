@@ -1589,6 +1589,281 @@ func TestEnabledPostCheckoutRunsProjectCLI(t *testing.T) {
 	}
 }
 
+func TestPostCheckoutSkipsFileCheckout(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Dependencies: []manifest.Resource{},
+		Packages:     []manifest.Resource{},
+	})
+	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
+	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(cliPath, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> hook-ran\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml", "note.txt"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	if _, err := New(root).EnableHooks(context.Background()); err != nil {
+		t.Fatalf("EnableHooks() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "checkout", "--", "note.txt"); err != nil {
+		t.Fatalf("git checkout -- note.txt: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "hook-ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file checkout should not run ctxpm hook, stat err = %v", err)
+	}
+}
+
+func TestRebaseHookRunsOnceAndStreamsProgress(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Dependencies: []manifest.Resource{},
+		Packages:     []manifest.Resource{},
+	})
+	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml", "base.txt"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "base"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "checkout", "-b", "feature"); err != nil {
+		t.Fatalf("git checkout -b feature: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "feat.txt"), []byte("feat\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "feat.txt"); err != nil {
+		t.Fatalf("git add feat.txt: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "feat"); err != nil {
+		t.Fatalf("git commit feat: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "checkout", "-"); err != nil {
+		t.Fatalf("git checkout -: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.txt"), []byte("main\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "main.txt"); err != nil {
+		t.Fatalf("git add main.txt: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "main"); err != nil {
+		t.Fatalf("git commit main: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "checkout", "feature"); err != nil {
+		t.Fatalf("git checkout feature: %v", err)
+	}
+
+	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
+	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	script := "#!/bin/sh\n" +
+		"printf 'installing sample...\\n' >&2\n" +
+		"printf '%s|%s|%s\\n' \"$1\" \"$GIT_TERMINAL_PROMPT\" \"$GIT_DIR\" >> hook-runs\n"
+	if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := New(root).EnableHooks(context.Background()); err != nil {
+		t.Fatalf("EnableHooks() error = %v", err)
+	}
+
+	// Non-fast-forward rebase: post-checkout must skip while rebase is in progress,
+	// and post-rewrite must run ctxpm install once with live stderr progress.
+	out, err := runGit(context.Background(), "-C", root, "rebase", "-")
+	if err != nil {
+		t.Fatalf("git rebase: %v", err)
+	}
+	if !strings.Contains(out, "ctxpm: syncing dependencies...") || !strings.Contains(out, "installing sample...") {
+		t.Fatalf("rebase output missing streamed progress: %q", out)
+	}
+	runs := strings.Split(strings.TrimSpace(readFileForTest(t, filepath.Join(root, "hook-runs"))), "\n")
+	if len(runs) != 1 || runs[0] != "install|0|" {
+		t.Fatalf("non-ff rebase hook runs = %v, want [install|0|]", runs)
+	}
+
+	// Fast-forward rebase: post-rewrite does not fire, so post-checkout must run once.
+	if err := os.Remove(filepath.Join(root, "hook-runs")); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "checkout", "-"); err != nil {
+		t.Fatalf("git checkout -: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, "hook-runs")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	out, err = runGit(context.Background(), "-C", root, "rebase", "feature")
+	if err != nil {
+		t.Fatalf("git fast-forward rebase: %v", err)
+	}
+	if !strings.Contains(out, "ctxpm: syncing dependencies...") {
+		t.Fatalf("ff rebase output missing progress header: %q", out)
+	}
+	runs = strings.Split(strings.TrimSpace(readFileForTest(t, filepath.Join(root, "hook-runs"))), "\n")
+	if len(runs) != 1 || runs[0] != "install|0|" {
+		t.Fatalf("ff rebase hook runs = %v, want [install|0|]", runs)
+	}
+}
+
+func TestSanitizedGitEnv(t *testing.T) {
+	env := sanitizedGitEnv([]string{
+		"PATH=/usr/bin",
+		"GIT_DIR=/tmp/repo/.git",
+		"GIT_WORK_TREE=/tmp/repo",
+		"GIT_INDEX_FILE=/tmp/repo/.git/index",
+		"GIT_COMMON_DIR=/tmp/repo/.git",
+		"GIT_OBJECT_DIRECTORY=/tmp/repo/.git/objects",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=/tmp/other",
+	})
+	joined := strings.Join(env, "\n")
+	for _, forbidden := range []string{"GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_COMMON_DIR=", "GIT_OBJECT_DIRECTORY=", "GIT_ALTERNATE_OBJECT_DIRECTORIES="} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("sanitizedGitEnv kept %s in %v", forbidden, env)
+		}
+	}
+	if !strings.Contains(joined, "GIT_TERMINAL_PROMPT=0") {
+		t.Fatalf("sanitizedGitEnv missing GIT_TERMINAL_PROMPT=0 in %v", env)
+	}
+}
+
+func TestInstallBundledCtxpmUpdatesManagedHooks(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version: manifest.CurrentManifestVersion,
+		Project: manifest.Project{Name: "sample"},
+		Agents:  []string{"generic"},
+		Dependencies: []manifest.Resource{
+			{
+				Name:    "ctxpm",
+				Type:    "skill",
+				Layout:  "dir",
+				Path:    ".ctxpm/dependencies/skills/ctxpm",
+				Entry:   "SKILL.md",
+				Version: "v0.1.22",
+				Source: &manifest.Source{
+					Type:  "git",
+					URL:   "https://github.com/gBearBest/Bear.CTXPM",
+					Path:  "resources/skills/ctxpm",
+					Ref:   "latest",
+					Entry: "SKILL.md",
+				},
+			},
+		},
+		Packages: []manifest.Resource{},
+	})
+
+	// Seed legacy managed hooks as written by an older ctxpm version.
+	dir := filepath.Join(root, hooksPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	legacyHook := "#!/bin/sh\n" + hookMarker + "\n# legacy hook\n"
+	for name := range managedHookFiles() {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(legacyHook), 0o755); err != nil {
+			t.Fatalf("WriteFile(%s) error = %v", name, err)
+		}
+	}
+	if _, err := runGit(context.Background(), "-C", root, "config", "--local", "core.hooksPath", hooksPath); err != nil {
+		t.Fatalf("git config core.hooksPath: %v", err)
+	}
+
+	// Simulate what synchronizeBundleWithUpdatedCLI runs after upgrading the CLI binary.
+	if _, err := New(root).Install(context.Background(), InstallOptions{
+		Only:                "ctxpm",
+		CurrentVersion:      "v0.1.23",
+		BundledCtxpmRelease: true,
+	}); err != nil {
+		t.Fatalf("Install(BundledCtxpmRelease) error = %v", err)
+	}
+
+	status, err := New(root).HooksStatus(context.Background())
+	if err != nil {
+		t.Fatalf("HooksStatus() error = %v", err)
+	}
+	if !status.Enabled {
+		t.Fatalf("hooks were not updated to current managed templates: %+v", status)
+	}
+}
+
+func TestInstallDoesNotOverwriteHooksWrittenByTargetRelease(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version: manifest.CurrentManifestVersion,
+		Project: manifest.Project{Name: "sample"},
+		Agents:  []string{"generic"},
+		Dependencies: []manifest.Resource{
+			{
+				Name:    "ctxpm",
+				Type:    "skill",
+				Layout:  "dir",
+				Path:    ".ctxpm/dependencies/skills/ctxpm",
+				Entry:   "SKILL.md",
+				Version: "v0.1.99",
+				Source: &manifest.Source{
+					Type:  "git",
+					URL:   "https://github.com/gBearBest/Bear.CTXPM",
+					Path:  "resources/skills/ctxpm",
+					Ref:   "latest",
+					Entry: "SKILL.md",
+				},
+			},
+		},
+		Packages: []manifest.Resource{},
+	})
+
+	futureHook := "#!/bin/sh\n" + hookMarker + "\n# written by future release v0.1.99\n"
+	orig := ctxpmReleaseInstallHook
+	ctxpmReleaseInstallHook = func(a *App, ctx context.Context, opts CtxpmReleaseUpdateOptions) (*CtxpmReleaseUpdateResult, error) {
+		dir := filepath.Join(a.Root, hooksPath)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ctxpm-auto-install"), []byte(futureHook), 0o755); err != nil {
+			return nil, err
+		}
+		return &CtxpmReleaseUpdateResult{
+			Status:         "installed",
+			CurrentVersion: opts.CurrentVersion,
+			LatestVersion:  opts.Version,
+			BundleSynced:   true,
+		}, nil
+	}
+	defer func() { ctxpmReleaseInstallHook = orig }()
+
+	if _, err := New(root).Install(context.Background(), InstallOptions{
+		CurrentVersion: "v0.1.22",
+	}); err != nil {
+		t.Fatalf("Install() error = %v", err)
+	}
+
+	got := readFileForTest(t, filepath.Join(root, hooksPath, "ctxpm-auto-install"))
+	if got != futureHook {
+		t.Fatalf("older active CLI overwrote hook written by target release:\ngot:\n%s\nwant:\n%s", got, futureHook)
+	}
+}
+
 func TestInstallArchiveDependency(t *testing.T) {
 	root := t.TempDir()
 	archive := bytes.Buffer{}
