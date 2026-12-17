@@ -19,3 +19,17 @@
 .claude/prompts/
 .claude/memories/
 .claude/mcp/
+.antigravity/skills/
+.gemini/skills/
+.cursor/skills/
+.windsurf/skills/
+.kiro/skills/
+.opencode/skills/
+.grok/skills/
+.antigravity/rules/
+.gemini/rules/
+.cursor/rules/
+.windsurf/rules/
+.kiro/rules/
+.opencode/rules/
+.grok/rules/
