@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -75,5 +78,71 @@ func TestRunManifestCapabilities(t *testing.T) {
 	}
 	if result.Version == "" || len(result.Schemas) != 2 || result.Schemas[1] != "2.0" {
 		t.Fatalf("%+v", result)
+	}
+}
+
+func TestRunAddSkillFlagDefaultsTypeToSkill(t *testing.T) {
+	repoDir := t.TempDir()
+	for _, args := range [][]string{
+		{"init"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Test User"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	skillDir := filepath.Join(repoDir, "skills", "alpha")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "init"}} {
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+
+	root := t.TempDir()
+	if _, err := manifest.Save(root, &manifest.Manifest{
+		Version: manifest.CurrentManifestVersion,
+		Project: manifest.Project{Name: "sample"},
+		Agents:  []string{"generic"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdout
+	os.Stdout = write
+	err = runAdd(engine.New(root), []string{repoDir, "--skill", "alpha", "--json"})
+	os.Stdout = previous
+	_ = write.Close()
+	output, readErr := io.ReadAll(read)
+	_ = read.Close()
+	if err != nil || readErr != nil {
+		t.Fatalf("runAdd() err=%v readErr=%v", err, readErr)
+	}
+	var result engine.AddResult
+	if err := json.Unmarshal(output, &result); err != nil {
+		t.Fatalf("invalid json %q: %v", output, err)
+	}
+	if result.Resource.Name != "alpha" || result.Resource.Type != "skill" || result.Resource.Source.Path != "skills/alpha" {
+		t.Fatalf("result=%+v", result)
+	}
+}
+
+func TestRunAddShorthandWithoutSkillRequiresType(t *testing.T) {
+	root := t.TempDir()
+	err := runAdd(engine.New(root), []string{"owner/repo"})
+	if err == nil || !strings.Contains(err.Error(), "--type is required") {
+		t.Fatalf("err = %v, want '--type is required'", err)
 	}
 }

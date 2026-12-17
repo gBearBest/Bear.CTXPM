@@ -31,9 +31,9 @@ packages: []
 
 | Field | Required | Description |
 | --- | --- | --- |
-| `version` | Yes | Format version. Use `1.0`. |
+| `version` | Yes | Format version: `1.0` or `2.0`. |
 | `project.name` | Yes | Project name. |
-| `agents` | Yes | Confirmed agent profiles used by the project. |
+| `agents` | No | Enrolled agent profiles used by the project. Defaults to `all` (enrolling all recognized agents) when omitted or set to `all` / `[all]`. |
 | `update_policy` | No | Policy for conversational dependency update checks and confirmation-driven application. |
 | `dependencies` | Yes | External AI resources managed under `.ctxpm/dependencies/`. |
 | `packages` | Yes | Project-local AI resources managed under `.ctxpm/packages/`. |
@@ -92,7 +92,7 @@ Every `dependencies` or `packages` item uses the same root-level shape:
 | `path` | Yes | Canonical local resource root under `.ctxpm/dependencies/` or `.ctxpm/packages/`. |
 | `entry` | Yes | Entry file relative to the canonical root. |
 | `source` | Dependencies only | Upstream source metadata. |
-| `version` | Dependencies only | Installed dependency version metadata for the resolved resource root. |
+| `version` | Optional (dependencies only) | Dependency version specifier. Defaults to `latest` when omitted; can be `latest` (floating) or a pinned concrete version. |
 
 Rules:
 
@@ -134,8 +134,8 @@ Rules:
 
 - `source.path` is the upstream resource root inside the repository.
 - `source.entry` is the upstream entry file relative to `source.path`.
-- `version` is the most recent commit SHA at or before the installed checkout that changed the resolved `source.path`.
-- For Git dependencies, `version` is path-scoped to the resource root and may differ from the checkout `HEAD` commit when later commits did not modify that resource path.
+- When pinned (or recorded in local state), `version` is the most recent commit SHA at or before the installed checkout that changed the resolved `source.path`.
+- For Git dependencies, that commit SHA is path-scoped to the resource root and may differ from the checkout `HEAD` commit when later commits did not modify that resource path.
 
 ### Single-File URL Source
 
@@ -157,7 +157,7 @@ Rules:
 
 - When `source.files` is omitted, the URL source is a single-file resource.
 - Single-file URL sources must use `layout: file`.
-- `version` must use `sha256:<hex>`.
+- When pinned (or recorded in local state), `version` must use `sha256:<hex>`.
 
 ### Multi-File URL Source
 
@@ -186,7 +186,7 @@ Rules:
 - `files` entries must be relative, must not be absolute, and must not contain `..`.
 - `source.entry` must be one of the listed files.
 - Multi-file URL sources must use `layout: dir`.
-- `version` must use `sha256tree:<hex>`.
+- When pinned (or recorded in local state), `version` must use `sha256tree:<hex>`.
 
 ### Archive Source
 
@@ -214,9 +214,16 @@ Rules:
 
 ## Version Semantics
 
-Dependency versions must describe the resolved **resource root**, not just a single guessed file.
+Dependency versions default to `latest` when `version` is omitted in `ctxpm.yaml`.
 
-| Source shape | Version format |
+| Mode | Manifest `version` | Behavior |
+| --- | --- | --- |
+| Floating `latest` (default) | Omitted or `latest` | `ctxpm install` and `ctxpm update` resolve the newest upstream revision, record the concrete resolved version in `.ctxpm/state/installed.json`, and keep `version` omitted/`latest` in `ctxpm.yaml`. |
+| Pinned | Concrete version (see table below) | `ctxpm install` restores the exact recorded version; `ctxpm update` advances both local files and `version` in `ctxpm.yaml`. |
+
+Concrete (pinned or resolved) dependency versions must describe the resolved **resource root**, not just a single guessed file:
+
+| Source shape | Concrete version format |
 | --- | --- |
 | Registered `ctxpm` release unit | Normalized GitHub Release tag, such as `v0.1.14` |
 | Git file or directory root | Full commit SHA of the latest commit that changed `source.path` |
@@ -233,9 +240,9 @@ During normal AI work, evaluate `update_policy` at a session boundary. If checks
 4. Hash each file content with SHA-256.
 5. Hash the resulting path-and-hash manifest.
 
-Do not use branch names, tags, timestamps, filenames, or vague labels as ordinary dependency versions. The registered `ctxpm` release unit is the explicit exception: its version is a stable GitHub Release tag.
+Do not use branch names, tags, timestamps, filenames, or vague labels as pinned dependency versions. Use `latest` (or omit `version`) for floating tracking, or pin a concrete version. The registered `ctxpm` release unit defaults to `latest` (omitted) on `ctxpm init` and may also be pinned to a stable GitHub Release tag (`vX.Y.Z`).
 
-The registered `ctxpm` dependency keeps the normalized Release tag installed for the project in its normal `version` field. Its update availability is determined by the latest stable GitHub Release because the CLI, complete bundled skill directory, and entrypoint template must advance together. `ctxpm install` installs exactly the recorded Release instead of discovering a newer one; legacy commit-SHA registrations remain installable until `ctxpm update ctxpm` migrates them to Release-version semantics.
+When `ctxpm` is pinned to a Release tag, `ctxpm install` installs exactly that recorded Release instead of discovering a newer one. When `ctxpm` tracks `latest` (omitted or `version: latest`), `ctxpm install` syncs to the latest stable GitHub Release without rewriting `ctxpm.yaml`. Legacy commit-SHA registrations remain installable until `ctxpm update ctxpm` migrates them to Release-version semantics.
 
 ## Packages
 
@@ -259,7 +266,7 @@ Rules:
 
 Compatibility paths expose a canonical `.ctxpm` resource root at the agent-recognizable discovery location expected by each agent profile.
 
-`compatibility` is not a field in `ctxpm.yaml`. Paths are derived automatically from all declared agents in `agents` and are never written into the manifest. The tool manages symlinks based on derivation alone.
+`compatibility` is not a field in `ctxpm.yaml`. Paths are derived automatically from all enrolled agents (`agents`, or all recognized agents when `agents` is omitted or `all`) and are never written into the manifest. The tool manages symlinks based on derivation alone.
 
 Derived paths follow this formula:
 
@@ -317,7 +324,7 @@ schema during ordinary lifecycle commands. To adopt grouping, use the explicit
 manifest migration command after upgrading the project's locked ctxpm release.
 
 ```yaml
-version: "2.0"
+version: 2.0
 project:
   name: example
 agents:
@@ -372,7 +379,7 @@ packages:
 - Resource `path`, when present, is a concrete upstream path that completely
   overrides the template. It is relative to the repository/extracted root,
   never relative to the group template. `.` selects that root itself.
-- Every resource declares a unique `name` and keeps its own `version`.
+- Every resource declares a unique `name` and keeps its own optional `version` (defaulting to `latest` when omitted).
   Grouping does not synchronize updates or introduce a repository-wide version.
 - `layout` and `entry` are optional resource fields. A filename extension
   normally implies `file`; otherwise the resource is a directory. Use explicit
@@ -421,19 +428,31 @@ ctxpm manifest migrate --to 2.0
 ```
 
 Migration previews the converted document, then writes it as one recoverable
-transaction when applied. It does not fetch dependencies, discover newer
-versions, move resource files, or change sources. Versions and resolved resource
-semantics must remain equivalent. Unrelated top-level metadata and resource
-extensions are preserved; unknown source extensions require explicit handling.
+transaction when applied. It does not fetch dependencies or discover newer
+upstream versions. When migrating to schema `2.0` (or normalizing an existing
+`2.0` manifest):
 
-The project-local ctxpm executable must advertise schema 2.0 support and match
-its locked Release version before conversion. Upgrade ctxpm while still using
-schema 1.0 if this check fails. No minimum release number is guessed. Projects
-without a registered ctxpm dependency do not require this release check.
+- `agents` is migrated to omitted (enrolling all recognized agents by default),
+  and root entrypoints, compatibility links, and `.gitignore` rules are synced
+  on disk.
+- Dependencies are grouped by source and unpinned to omitted (`latest`), while
+  seeding `.ctxpm/state/installed.json` with their previous concrete versions
+  for locally present dependencies.
+- Dependencies and packages at non-standard local paths are relocated to their
+  derived schema `2.0` paths (after preflight collision checks), and legacy
+  fields are removed.
+- Unrelated top-level metadata and resource extensions are preserved; unknown
+  source extensions require explicit handling.
 
-Nonstandard legacy local paths, dependencies with unknown sources, and target
-conflicts prevent conversion. Keep those projects on 1.0 until organized; ordinary
-commands continue to support that schema. New project initialization currently
-uses 1.0; adoption of 2.0 is explicit. Old published CLIs cannot be made safe by a
-new version field: use the supporting project CLI after migration. This CLI also
-checks downloaded replacement CLIs before invoking them against schema 2.0.
+The project-local ctxpm executable must advertise schema 2.0 support (and match
+its locked Release version when pinned) before conversion. Upgrade ctxpm while
+still using schema 1.0 if this check fails. No minimum release number is
+guessed. Projects without a registered ctxpm dependency do not require this
+release check.
+
+Dependencies with unknown sources and target collisions prevent conversion. Keep
+those projects on 1.0 until resolved; ordinary commands continue to support that
+schema. New project initialization currently uses 1.0; adoption of 2.0 is
+explicit. Old published CLIs cannot be made safe by a new version field: use the
+supporting project CLI after migration. This CLI also checks downloaded
+replacement CLIs before invoking them against schema 2.0.

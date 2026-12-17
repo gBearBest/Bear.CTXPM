@@ -188,21 +188,19 @@ func (a *App) prepareResourceTree(ctx context.Context, tree resourceTree, versio
 			}
 			continue
 		}
-		expected := strings.TrimSpace(member.Version)
+		expected := normalizeTargetVersion(member.Version)
 		if v, ok := versions[member.Name]; ok {
-			expected = strings.TrimSpace(v)
-		}
-		if expected == "" {
-			return nil, fmt.Errorf("resource %q has no locked version; resolve it before assembling", member.Name)
+			expected = normalizeTargetVersion(v)
 		}
 		resolved, err := a.resolveResource(ctx, member, resolveOptions{VersionOverride: expected})
 		if err != nil {
 			return nil, fmt.Errorf("prepare %q: %w", member.Name, err)
 		}
-		if resolved.Version != expected {
+		if expected != "" && resolved.Version != expected {
 			resolved.Close()
 			return nil, fmt.Errorf("resource %q resolved version %s, expected %s", member.Name, resolved.Version, expected)
 		}
+		resolvedVersion := resolved.Version
 		rel, err := filepath.Rel(rootPath, tree.targets[member.Name])
 		if err != nil {
 			resolved.Close()
@@ -236,7 +234,7 @@ func (a *App) prepareResourceTree(ctx context.Context, tree resourceTree, versio
 		if err != nil {
 			return nil, fmt.Errorf("prepare %q: %w", member.Name, err)
 		}
-		result.Versions[member.Name] = expected
+		result.Versions[member.Name] = resolvedVersion
 	}
 	for _, member := range tree.Members {
 		if tree.preserve[member.Name] {

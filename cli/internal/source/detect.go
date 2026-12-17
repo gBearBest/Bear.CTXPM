@@ -14,12 +14,72 @@ import (
 	"github.com/gBearBest/Bear.CTXPM/cli/internal/manifest"
 )
 
-var gitSSHPattern = regexp.MustCompile(`^[^@]+@[^:]+:.+`)
+var (
+	gitSSHPattern        = regexp.MustCompile(`^[^@]+@[^:]+:.+`)
+	githubOwnerPattern   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
+	githubRepoPattern    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	skillSelectorPattern = regexp.MustCompile(`^[^\s/\\]+$`)
+)
+
+// GitHubShorthand represents a parsed owner/repo or owner/repo@skill reference.
+type GitHubShorthand struct {
+	Owner    string
+	Repo     string
+	CloneURL string
+	Skill    string
+}
+
+// ParseGitHubShorthand parses "owner/repo" or "owner/repo@skill" shorthand
+// into a GitHub clone URL and optional skill selector.
+func ParseGitHubShorthand(raw string) (GitHubShorthand, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.Contains(trimmed, "://") || strings.ContainsAny(trimmed, " \t\r\n:\\") {
+		return GitHubShorthand{}, false
+	}
+	if strings.HasPrefix(trimmed, ".") || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "~") {
+		return GitHubShorthand{}, false
+	}
+	if looksLikeArchiveURL(trimmed) {
+		return GitHubShorthand{}, false
+	}
+
+	repoPart := trimmed
+	skillPart := ""
+	if strings.Count(trimmed, "@") > 1 {
+		return GitHubShorthand{}, false
+	}
+	if left, right, hasAt := strings.Cut(trimmed, "@"); hasAt {
+		if right == "" || right == "." || right == ".." || !skillSelectorPattern.MatchString(right) {
+			return GitHubShorthand{}, false
+		}
+		repoPart = left
+		skillPart = right
+	}
+
+	parts := strings.Split(repoPart, "/")
+	if len(parts) != 2 {
+		return GitHubShorthand{}, false
+	}
+	owner, repo := parts[0], strings.TrimSuffix(parts[1], ".git")
+	if !githubOwnerPattern.MatchString(owner) || !githubRepoPattern.MatchString(repo) {
+		return GitHubShorthand{}, false
+	}
+	if repo == "." || repo == ".." {
+		return GitHubShorthand{}, false
+	}
+	return GitHubShorthand{
+		Owner:    owner,
+		Repo:     repo,
+		CloneURL: fmt.Sprintf("https://github.com/%s/%s.git", owner, repo),
+		Skill:    skillPart,
+	}, true
+}
 
 type DetectionInput struct {
 	RawURL       string
 	ResourceType string
 	Name         string
+	Skill        string
 	Layout       string
 	SourceType   string
 	SourcePath   string
@@ -30,10 +90,15 @@ type DetectionInput struct {
 }
 
 type DetectionResult struct {
-	Name       string
-	Canonical  string
-	Resource   manifest.Resource
-	SourceKind string
+	Name           string
+	Canonical      string
+	Resource       manifest.Resource
+	SourceKind     string
+	NeedsDiscovery bool
+	RepoURL        string
+	RepoRef        string
+	RepoName       string
+	SkillSelector  string
 }
 
 func Detect(ctx context.Context, input DetectionInput) (*DetectionResult, error) {
@@ -42,13 +107,46 @@ func Detect(ctx context.Context, input DetectionInput) (*DetectionResult, error)
 		return nil, errors.New("source URL is required")
 	}
 
+	skillSelector := strings.TrimSpace(input.Skill)
 	explicitSourceType := normalizedSourceType(input.SourceType)
+
+	if shorthand, ok := ParseGitHubShorthand(rawURL); ok {
+		if explicitSourceType != "" && explicitSourceType != "git" {
+			return nil, fmt.Errorf("source %q resolved as git, but --source-type=%s was requested", rawURL, explicitSourceType)
+		}
+		if shorthand.Skill != "" {
+			if skillSelector != "" && skillSelector != shorthand.Skill {
+				return nil, fmt.Errorf("conflicting skill selectors: @%s and --skill %s", shorthand.Skill, skillSelector)
+			}
+			skillSelector = shorthand.Skill
+		}
+		if err := validateSkillSelectorInput(input, skillSelector, false); err != nil {
+			return nil, err
+		}
+		return buildGitOrDiscoveryDetection(input, gitDetection{
+			CloneURL: shorthand.CloneURL,
+			Ref:      input.Ref,
+			Path:     input.SourcePath,
+			RepoName: shorthand.Repo,
+		}, skillSelector)
+	}
+
+	if err := validateSkillSelectorInput(input, skillSelector, false); err != nil {
+		return nil, err
+	}
+
 	if explicitSourceType == "archive" || (explicitSourceType == "" && looksLikeArchiveURL(rawURL)) {
+		if skillSelector != "" {
+			return nil, errors.New("--skill is only supported for git repositories")
+		}
 		return buildArchiveDetection(input, rawURL)
 	}
 	if gitInfo, ok := parseKnownTreeURL(rawURL); ok {
 		if explicitSourceType != "" && explicitSourceType != "git" {
 			return nil, fmt.Errorf("source URL %q resolved as git, but --source-type=%s was requested", rawURL, explicitSourceType)
+		}
+		if err := validateSkillSelectorInput(input, skillSelector, true); err != nil {
+			return nil, err
 		}
 		if input.Ref != "" {
 			gitInfo.Ref = input.Ref
@@ -61,19 +159,71 @@ func Detect(ctx context.Context, input DetectionInput) (*DetectionResult, error)
 			if explicitSourceType != "" && explicitSourceType != "git" {
 				return nil, fmt.Errorf("source URL %q resolved as git, but --source-type=%s was requested", rawURL, explicitSourceType)
 			}
-			return buildGitDetection(input, gitDetection{
+			return buildGitOrDiscoveryDetection(input, gitDetection{
 				CloneURL: cloneURL,
 				Ref:      input.Ref,
 				Path:     input.SourcePath,
 				RepoName: repoNameFromURL(cloneURL),
-			})
+			}, skillSelector)
 		}
 	}
 
+	if skillSelector != "" {
+		return nil, fmt.Errorf("--skill requires a git repository source, but %q could not be resolved as git", rawURL)
+	}
 	if explicitSourceType != "" && explicitSourceType != "url" {
 		return nil, fmt.Errorf("could not resolve %q as source type %s", rawURL, explicitSourceType)
 	}
 	return buildURLDetection(input, rawURL)
+}
+
+func validateSkillSelectorInput(input DetectionInput, skillSelector string, hasTreeSubpath bool) error {
+	if skillSelector == "" {
+		return nil
+	}
+	if input.ResourceType != "skill" {
+		return fmt.Errorf("--skill can only be used with --type skill (got --type %s)", input.ResourceType)
+	}
+	if strings.TrimSpace(input.SourcePath) != "" || hasTreeSubpath {
+		return errors.New("--skill cannot be combined with --source-path or a repository subpath URL")
+	}
+	return nil
+}
+
+func buildGitOrDiscoveryDetection(input DetectionInput, info gitDetection, skillSelector string) (*DetectionResult, error) {
+	if strings.TrimSpace(info.Path) == "" && input.ResourceType == "skill" {
+		return &DetectionResult{
+			SourceKind:     "git",
+			NeedsDiscovery: true,
+			RepoURL:        info.CloneURL,
+			RepoRef:        strings.TrimSpace(info.Ref),
+			RepoName:       info.RepoName,
+			SkillSelector:  skillSelector,
+		}, nil
+	}
+	return buildGitDetection(input, info)
+}
+
+// BuildDiscoveredSkill constructs a DetectionResult after git SKILL.md discovery
+// selects a concrete skill directory and entry file within a repository.
+func BuildDiscoveredSkill(input DetectionInput, cloneURL, ref, sourcePath, entry, defaultName string) (*DetectionResult, error) {
+	resolvedInput := input
+	resolvedInput.ResourceType = "skill"
+	if strings.TrimSpace(resolvedInput.Layout) == "" {
+		resolvedInput.Layout = manifest.LayoutDir
+	}
+	if strings.TrimSpace(resolvedInput.Entry) == "" {
+		resolvedInput.Entry = entry
+	}
+	if strings.TrimSpace(resolvedInput.Name) == "" {
+		resolvedInput.Name = defaultName
+	}
+	return buildGitDetection(resolvedInput, gitDetection{
+		CloneURL: cloneURL,
+		Ref:      ref,
+		Path:     sourcePath,
+		RepoName: repoNameFromURL(cloneURL),
+	})
 }
 
 type resourceShape struct {
@@ -85,7 +235,7 @@ type resourceShape struct {
 }
 
 func buildGitDetection(input DetectionInput, info gitDetection) (*DetectionResult, error) {
-	shape, err := inferGitOrArchiveShape(input, info.Path)
+	shape, err := inferGitOrArchiveShape(input, info.Path, info.RepoName)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +261,7 @@ func buildGitDetection(input DetectionInput, info gitDetection) (*DetectionResul
 }
 
 func buildArchiveDetection(input DetectionInput, rawURL string) (*DetectionResult, error) {
-	shape, err := inferGitOrArchiveShape(input, input.SourcePath)
+	shape, err := inferGitOrArchiveShape(input, input.SourcePath, "")
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +404,7 @@ type gitDetection struct {
 	RepoName string
 }
 
-func inferGitOrArchiveShape(input DetectionInput, rawSourcePath string) (resourceShape, error) {
+func inferGitOrArchiveShape(input DetectionInput, rawSourcePath, fallbackName string) (resourceShape, error) {
 	sourcePath := strings.Trim(strings.TrimSpace(rawSourcePath), "/")
 	if sourcePath == "" {
 		return resourceShape{}, errors.New("git and archive sources need --source-path unless the URL already points to a tree/blob subpath")
@@ -274,7 +424,11 @@ func inferGitOrArchiveShape(input DetectionInput, rawSourcePath string) (resourc
 		}
 	}
 	if layout == "" {
-		layout = manifest.InferLayout(sourcePath)
+		if sourcePath == "." {
+			layout = manifest.LayoutDir
+		} else {
+			layout = manifest.InferLayout(sourcePath)
+		}
 	}
 	switch layout {
 	case manifest.LayoutFile:
@@ -299,11 +453,16 @@ func inferGitOrArchiveShape(input DetectionInput, rawSourcePath string) (resourc
 	}
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
-		if layout == manifest.LayoutDir {
+		if sourcePath == "." {
+			name = strings.TrimSpace(fallbackName)
+		} else if layout == manifest.LayoutDir {
 			name = leafName(sourcePath)
 		} else {
 			name = trimExt(base)
 		}
+	}
+	if name == "" {
+		return resourceShape{}, errors.New("could not infer resource name; specify --name")
 	}
 	canonical := input.TargetPath
 	if canonical == "" {

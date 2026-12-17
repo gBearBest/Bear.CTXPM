@@ -171,11 +171,21 @@ func marshalGrouped(m *Manifest) ([]byte, error) {
 		value any
 	}{{"version", m.Version}, {"project", m.Project}, {"agents", m.Agents}, {"update_policy", m.UpdatePolicy}} {
 		desired := nodeOf(pair.value)
+		if pair.key == "version" {
+			desired = versionNode(m.Version)
+		}
 		old := mappingValue(root, pair.key)
 		if old == nil && ((pair.key == "agents" && len(m.Agents) == 0) || (pair.key == "update_policy" && m.UpdatePolicy.Enabled == nil && m.UpdatePolicy.Interval == "" && m.UpdatePolicy.IncludeSelf == nil)) {
 			continue
 		}
+		if len(m.original) == 0 && pair.key == "version" {
+			putNode(root, pair.key, desired)
+			continue
+		}
 		if old != nil {
+			if pair.key == "version" && old.Kind == yaml.ScalarNode && old.Value == m.Version {
+				continue
+			}
 			var a, b any
 			if old.Decode(&a) == nil && desired.Decode(&b) == nil && reflect.DeepEqual(a, b) {
 				continue
@@ -408,7 +418,13 @@ func renderDocumentChanges(raw []byte, next *yaml.Node) ([]byte, error) {
 		for suffix > start+1 && isBlankOrCommentLine(text.lines[suffix-1]) {
 			suffix--
 		}
-		if (key.Value == "dependencies" || key.Value == "packages") && prev.Kind == yaml.SequenceNode && n != nil && n.Kind == yaml.SequenceNode && (len(prev.Content) == 0 || (prev.Style != yaml.FlowStyle && prev.Content[0].Line > key.Line)) {
+		if n == nil {
+			removeEnd := suffix
+			if removeEnd < end && strings.TrimSpace(text.lines[removeEnd]) == "" {
+				removeEnd++
+			}
+			changes = append(changes, lineChange{start, removeEnd, nil})
+		} else if (key.Value == "dependencies" || key.Value == "packages") && prev.Kind == yaml.SequenceNode && n.Kind == yaml.SequenceNode && (len(prev.Content) == 0 || (prev.Style != yaml.FlowStyle && prev.Content[0].Line > key.Line)) {
 			lines, err := renderSequence(text.lines, start, suffix, prev, n)
 			if err != nil {
 				return nil, err
@@ -488,6 +504,170 @@ func renderSequence(lines []string, start, end int, old, next *yaml.Node) ([]str
 	return out, nil
 }
 
+// ResourceRelocation describes a non-standard local resource path moved to its
+// schema 2.0 derived canonical path during manifest migration.
+type ResourceRelocation struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// MigrateGrouped migrates a 1.0 or 2.0 manifest to schema 2.0 defaults:
+// - omits agents (enrolling all recognized agents by default),
+// - groups dependencies by source and unpins dependency versions to default latest,
+// - normalizes packages to compact derived-path declarations,
+// - computes relocations for any dependencies or packages at non-standard paths.
+func MigrateGrouped(m *Manifest) ([]byte, []ResourceRelocation, error) {
+	converted := *m
+	converted.Version = GroupedManifestVersion
+	converted.Agents = nil
+	converted.Entrypoints = nil
+	converted.original = nil
+
+	var relocations []ResourceRelocation
+	deps := make([]Resource, len(m.Dependencies))
+	for i, dep := range m.Dependencies {
+		dep.Compatibility = nil
+		dep.Version = ""
+		if dep.Source != nil {
+			s := *dep.Source
+			s.Files = append([]string(nil), dep.Source.Files...)
+			dep.Source = &s
+		}
+		derived, err := DerivedResourcePath(dep, "dependency")
+		if err != nil {
+			return nil, nil, fmt.Errorf("dependency %q: %w", dep.Name, err)
+		}
+		if from := path.Clean(strings.ReplaceAll(dep.Path, "\\", "/")); from != derived {
+			relocations = append(relocations, ResourceRelocation{
+				Kind: "dependency",
+				Name: dep.Name,
+				From: from,
+				To:   derived,
+			})
+			dep.Path = derived
+		}
+		deps[i] = dep
+	}
+	converted.Dependencies = deps
+
+	pkgs := make([]Resource, len(m.Packages))
+	for i, pkg := range m.Packages {
+		pkg.Compatibility = nil
+		pkg.Version = ""
+		derived, err := DerivedResourcePath(pkg, "package")
+		if err != nil {
+			return nil, nil, fmt.Errorf("package %q: %w", pkg.Name, err)
+		}
+		if from := path.Clean(strings.ReplaceAll(pkg.Path, "\\", "/")); from != derived {
+			relocations = append(relocations, ResourceRelocation{
+				Kind: "package",
+				Name: pkg.Name,
+				From: from,
+				To:   derived,
+			})
+			pkg.Path = derived
+		}
+		pkgs[i] = pkg
+	}
+	converted.Packages = pkgs
+
+	if err := converted.Validate(); err != nil {
+		return nil, nil, err
+	}
+	data, err := Marshal(&converted)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := Parse(data); err != nil {
+		return nil, nil, err
+	}
+	if len(m.original) > 0 {
+		merged, err := mergeMigratedDocument(m.original, data, m.Version == GroupedManifestVersion)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err := Parse(merged); err != nil {
+			return nil, nil, err
+		}
+		return merged, relocations, nil
+	}
+	return data, relocations, nil
+}
+
+func mergeMigratedDocument(raw, converted []byte, sourceIsGrouped bool) ([]byte, error) {
+	var a, b yaml.Node
+	if err := yaml.Unmarshal(raw, &a); err != nil {
+		return nil, err
+	}
+	if err := yaml.Unmarshal(converted, &b); err != nil {
+		return nil, err
+	}
+	old, next := a.Content[0], b.Content[0]
+	for _, section := range []string{"dependencies", "packages"} {
+		originals := map[string]*yaml.Node{}
+		if previous := mappingValue(old, section); previous != nil {
+			if section == "dependencies" && sourceIsGrouped {
+				for _, group := range previous.Content {
+					if resources := mappingValue(group, "resources"); resources != nil {
+						for _, item := range resources.Content {
+							originals[scalarValue(item, "name")] = item
+						}
+					}
+				}
+			} else {
+				for _, item := range previous.Content {
+					originals[scalarValue(item, "name")] = item
+				}
+			}
+		}
+		var items []*yaml.Node
+		if section == "dependencies" {
+			for _, group := range mappingValue(next, section).Content {
+				items = append(items, mappingValue(group, "resources").Content...)
+			}
+		} else {
+			items = mappingValue(next, section).Content
+		}
+		for _, item := range items {
+			prev := originals[scalarValue(item, "name")]
+			if prev == nil {
+				continue
+			}
+			item.HeadComment, item.FootComment = prev.HeadComment, prev.FootComment
+			known := map[string]bool{"name": true, "type": true, "path": true, "source": true, "entry": true, "layout": true, "version": true, "compatibility": true}
+			for i := 0; i+1 < len(prev.Content); i += 2 {
+				key, value := prev.Content[i], prev.Content[i+1]
+				if !known[key.Value] {
+					item.Content = append(item.Content, key, value)
+				} else if dest := mappingValue(item, key.Value); dest != nil {
+					dest.HeadComment, dest.LineComment, dest.FootComment = value.HeadComment, value.LineComment, value.FootComment
+				}
+			}
+			if !sourceIsGrouped {
+				if src := mappingValue(prev, "source"); src != nil {
+					for i := 0; i+1 < len(src.Content); i += 2 {
+						switch src.Content[i].Value {
+						case "type", "url", "path", "ref", "entry", "files":
+						default:
+							return nil, fmt.Errorf("resource %q has unknown source field %q; migrate it explicitly first", scalarValue(item, "name"), src.Content[i].Value)
+						}
+					}
+				}
+			}
+		}
+	}
+	dropNode(old, "agents")
+	dropNode(old, "entrypoints")
+	if !sourceIsGrouped || scalarValue(old, "version") != GroupedManifestVersion {
+		putNode(old, "version", versionNode(GroupedManifestVersion))
+	}
+	putNode(old, "dependencies", mappingValue(next, "dependencies"))
+	putNode(old, "packages", mappingValue(next, "packages"))
+	return renderDocumentChanges(raw, old)
+}
+
 // ConvertGrouped is pure: no downloads, file moves or version resolution.
 func ConvertGrouped(m *Manifest) ([]byte, error) {
 	if m.Version == GroupedManifestVersion {
@@ -565,10 +745,14 @@ func mergeConvertedDocument(raw, converted []byte) ([]byte, error) {
 			}
 		}
 	}
-	putNode(old, "version", nodeOf(GroupedManifestVersion))
+	putNode(old, "version", versionNode(GroupedManifestVersion))
 	putNode(old, "dependencies", mappingValue(next, "dependencies"))
 	putNode(old, "packages", mappingValue(next, "packages"))
 	return renderDocumentChanges(raw, old)
+}
+
+func versionNode(v string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Value: v}
 }
 
 func sameNodeValue(a, b *yaml.Node) bool {

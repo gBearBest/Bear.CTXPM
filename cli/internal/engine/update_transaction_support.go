@@ -70,8 +70,20 @@ func copyPreparedPath(source, destination string) error {
 // commitPreparedResourceTree commits a composed tree with its manifest and
 // installation records as one recoverable transaction.
 func (a *App) commitPreparedResourceTree(ctx context.Context, m *manifest.Manifest, tree resourceTree, versions map[string]string, state *installState) error {
+	manifestVersions := map[string]string{}
+	for _, member := range tree.Members {
+		if tree.preserve[member.Name] {
+			continue
+		}
+		if v, ok := versions[member.Name]; ok && !member.IsLatestVersion() {
+			manifestVersions[member.Name] = v
+		}
+	}
 	destination := filepath.Join(a.Root, filepath.FromSlash(tree.Root.Path))
-	destinations := []string{destination, filepath.Join(a.Root, "ctxpm.yaml"), installStatePath(a.Root)}
+	destinations := []string{destination, installStatePath(a.Root)}
+	if len(manifestVersions) > 0 {
+		destinations = []string{destination, filepath.Join(a.Root, "ctxpm.yaml"), installStatePath(a.Root)}
+	}
 	snapshots := make([]transactionSnapshot, len(destinations))
 	for i, path := range destinations {
 		var err error
@@ -118,7 +130,7 @@ func (a *App) commitPreparedResourceTree(ctx context.Context, m *manifest.Manife
 		}
 		nextState.Dependencies[member.Name] = record
 	}
-	manifestStageSource, stateStageSource, cleanup, err := prepareUpdateMetadata(a.Root, versions, nextState)
+	manifestStageSource, stateStageSource, cleanup, err := prepareUpdateMetadata(a.Root, manifestVersions, nextState)
 	if err != nil {
 		return err
 	}
@@ -134,7 +146,10 @@ func (a *App) commitPreparedResourceTree(ctx context.Context, m *manifest.Manife
 	if (beforeErr == nil && (nowErr != nil || now != before)) || (errors.Is(beforeErr, os.ErrNotExist) && !errors.Is(nowErr, os.ErrNotExist)) {
 		return fmt.Errorf("resource %q changed while preparing update", tree.Root.Name)
 	}
-	targets := []struct{ dest, source string }{{destination, prepared.LocalPath}, {filepath.Join(a.Root, "ctxpm.yaml"), manifestStageSource}, {installStatePath(a.Root), stateStageSource}}
+	targets := []struct{ dest, source string }{{destination, prepared.LocalPath}, {installStatePath(a.Root), stateStageSource}}
+	if len(manifestVersions) > 0 {
+		targets = []struct{ dest, source string }{{destination, prepared.LocalPath}, {filepath.Join(a.Root, "ctxpm.yaml"), manifestStageSource}, {installStatePath(a.Root), stateStageSource}}
+	}
 	staged := make([]transactionTarget, 0, len(targets))
 	defer func() {
 		if _, err := os.Stat(projectTransactionPath(a.Root)); errors.Is(err, os.ErrNotExist) {
@@ -158,7 +173,7 @@ func (a *App) commitPreparedResourceTree(ctx context.Context, m *manifest.Manife
 	}
 	*state = nextState
 	for i := range m.Dependencies {
-		if v, ok := versions[m.Dependencies[i].Name]; ok {
+		if v, ok := manifestVersions[m.Dependencies[i].Name]; ok {
 			m.Dependencies[i].Version = v
 		}
 	}

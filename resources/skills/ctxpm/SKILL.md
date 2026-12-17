@@ -38,6 +38,7 @@ Canonical install root:
   SKILL.md
   ctxpm-yaml.md
   cli/
+    README.md
     ctxpm
 ```
 
@@ -50,7 +51,7 @@ Rules:
 
 ## Compatibility Exposure
 
-After installing the canonical root, the tool exposes it through every confirmed agent's default skill discovery directory via compatibility symlinks. No explicit `compatibility` field is needed in `ctxpm.yaml` — paths are derived automatically from the declared `agents`.
+After installing the canonical root, the tool exposes it through every enrolled agent's default skill discovery directory via compatibility symlinks. No explicit `compatibility` field is needed in `ctxpm.yaml` — paths are derived automatically from `agents` (defaulting to `all` recognized agents when `agents` is omitted or `all`).
 
 Example derived link for a project with `agents: [generic]`:
 
@@ -79,7 +80,6 @@ dependencies:
       path: resources/skills/ctxpm
       entry: SKILL.md
       ref: latest
-    version: v0.1.14
 ```
 
 Rules:
@@ -87,11 +87,13 @@ Rules:
 - Do not model the bundled `ctxpm` skill as a single-file URL dependency.
 - Register the full skill directory as the resource root.
 - Treat the registered `ctxpm` dependency as the complete ctxpm release unit. Updating it upgrades the CLI, bundled skill, and managed entrypoint together.
-- Record the normalized GitHub Release tag, such as `v0.1.14`, as the ctxpm dependency version.
+- `version` defaults to `latest` (omitted by `ctxpm init`), or can be pinned to a normalized GitHub Release tag such as `v0.1.14`.
 
 ## Version Rules
 
-External dependency versions must describe the resolved resource root:
+Dependency `version` defaults to `latest` when omitted (`ctxpm add` and `ctxpm init` omit `version`). Floating `latest` dependencies track the newest upstream revision in `.ctxpm/state/installed.json` without rewriting `ctxpm.yaml`.
+
+When pinned (or when recording resolved versions in local state), versions must describe the resolved resource root:
 
 - The special `ctxpm` release unit uses its normalized GitHub Release tag (`vX.Y.Z`).
 - Git resources use the full commit SHA of the latest commit that changed `source.path` at or before the installed checkout.
@@ -108,6 +110,7 @@ If the project-local CLI is unavailable, follow the managed entrypoint's recover
 
 When the companion CLI is available, prefer it for routine lifecycle operations:
 
+- `ctxpm init`
 - `ctxpm install`
 - `ctxpm doctor`
 - `ctxpm detect --agent <current-agent>`
@@ -118,6 +121,7 @@ When the companion CLI is available, prefer it for routine lifecycle operations:
 - `ctxpm check-updates`
 - `ctxpm update`
 - `ctxpm remove`
+- `ctxpm manifest capabilities` / `ctxpm manifest migrate`
 - `ctxpm memory search`
 - `ctxpm memory suggest`
 - `ctxpm memory capture`
@@ -129,7 +133,7 @@ Run `ctxpm detect` on a shorter cadence than `ctxpm check-updates` so newly adde
 
 If the CLI is unavailable, follow the same protocol manually instead of inventing a partial workflow.
 
-Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; `ctxpm update --all` includes it when an update is available. Every `ctxpm install` installs the ctxpm Release locked in `ctxpm.yaml`, restores its complete skill snapshot and managed entrypoint from that Release binary, and keeps its CLI beside the skill without changing a separate global installation.
+Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; `ctxpm update --all` includes it when an update is available. `ctxpm install` restores pinned `ctxpm` releases or syncs `latest` `ctxpm` dependencies to the latest stable Release, restoring its complete skill snapshot and managed entrypoint from that Release binary without changing a separate global installation.
 
 ## Conversational Maintenance Workflow
 
@@ -139,11 +143,11 @@ Perform routine read-only `ctxpm` checks without narrating them. At a session bo
 
 If `check-updates` reports no updates, `detect` reports no migration candidates, and no other actionable `ctxpm` issue exists, make no user-facing mention of `ctxpm` and continue the user's current request immediately. Surface only findings that require user confirmation or action, or that block or materially affect the request.
 
-If the `ctxpm` release unit is updated, reload the updated skill only at the next safe boundary.
+After updating the `ctxpm` release unit, reload the updated skill and run `ctxpm manifest migrate --to 2.0 --dry-run` to check whether the project can be migrated to schema `2.0` defaults (default `all` agents, default `latest` dependency versions, and derived paths). If migration is available (`status: dry_run`), summarize the planned changes (agents -> `all`, unpinned dependencies -> `latest`, and any path relocations) and ask the user for confirmation before running `ctxpm manifest migrate --to 2.0`. Never run `ctxpm manifest migrate --to 2.0` without explicit user confirmation.
 
 ## Compact `ctxpm.yaml` Reference
 
-The complete schema is defined in [`ctxpm-yaml.md`](ctxpm-yaml.md). `SKILL.md` should tell agents to read that sibling file before editing `ctxpm.yaml`.
+The complete schema is defined in [`ctxpm-yaml.md`](ctxpm-yaml.md). Read that sibling file before editing `ctxpm.yaml`.
 
 Compact 1.0 example:
 
@@ -185,8 +189,8 @@ Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root
 
 1. Classify the resource as `dependency` or `package`.
 2. Install the canonical resource root under `.ctxpm/dependencies/` or `.ctxpm/packages/`.
-3. Record `layout`, `path`, and `entry`. Do not add a `compatibility` field — paths are derived automatically from `agents`.
-4. For dependencies, record `source` and `version`.
+3. Record the resource in `ctxpm.yaml` (in schema `1.0`, record `layout`, `path`, and `entry`; in schema `2.0`, local paths are derived and `layout`/`entry` are inferred when possible). Do not add a `compatibility` field — paths are derived automatically from `agents`.
+4. For dependencies, record `source`, and optionally pin `version` (omitting `version` defaults to floating `latest`).
 5. Repair compatibility exposure paths.
 6. Ensure `.gitignore` includes safe ignore rules for repaired compatibility paths.
 7. Run `ctxpm install` to repair the shared root entrypoint topology from the installed ctxpm Release's embedded template, and inspect drift with `ctxpm doctor`.
@@ -210,15 +214,16 @@ Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root
 ## Grouped Manifest Adoption
 
 Read the schema 2.0 section of [ctxpm-yaml.md](ctxpm-yaml.md) when a project uses
-`version: "2.0"` or requests a compact manifest. Dependencies are grouped by
+`version: 2.0` or requests a compact manifest. Dependencies are grouped by
 source; group `type` and upstream `path` are defaults, resource fields override
 them, and local paths are derived. Keep each resource's version independent.
 Do not expand compact groups during ordinary edits or confuse the new upstream
 `path` with schema 1.0's local `path`.
 
 Use `ctxpm manifest migrate --to 2.0 --dry-run` for a preview and the same command
-without `--dry-run` only after the user authorizes conversion. Schema migration is
-separate from dependency updates and resource relocation. Check the installed,
-project-locked CLI's capabilities first; an unsupported lock must be upgraded in
-1.0 before conversion. Keep nonrepresentable legacy resources on 1.0. Do not
-silently convert schemas during init/install/update.
+without `--dry-run` only after explicit user confirmation. Applying the
+migration relocates non-standard paths, seeds `.ctxpm/state/installed.json`, and
+syncs entrypoints, compatibility links, and `.gitignore`. Check the installed
+CLI's capabilities first; an unsupported lock must be upgraded in `1.0` before
+conversion. Do not silently convert schemas during init/install/update without
+user confirmation.

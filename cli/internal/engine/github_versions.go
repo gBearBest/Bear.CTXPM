@@ -201,6 +201,9 @@ func (a *App) resolveGitPathVersion(ctx context.Context, resource manifest.Resou
 		return "", err
 	}
 	defer release()
+	if err := ensureFullGitHistory(ctx, repo, resource.Source.URL); err != nil {
+		return "", err
+	}
 	ref := strings.TrimSpace(resource.Source.Ref)
 	if ref == "" {
 		// fetch updates remote branches but does not refresh origin/HEAD when

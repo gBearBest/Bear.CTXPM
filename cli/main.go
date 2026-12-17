@@ -14,6 +14,7 @@ import (
 
 	"github.com/gBearBest/Bear.CTXPM/cli/internal/engine"
 	"github.com/gBearBest/Bear.CTXPM/cli/internal/manifest"
+	"github.com/gBearBest/Bear.CTXPM/cli/internal/source"
 )
 
 var version string
@@ -113,7 +114,7 @@ func run(args []string) error {
 func runInit(app *engine.App, args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	agent := fs.String("agent", "", "Primary agent profile (defaults to detected agent or generic)")
+	agent := fs.String("agent", "", "Agent profile to enroll (defaults to all recognized agents)")
 	projectName := fs.String("project-name", "", "Override project name")
 	force := fs.Bool("force", false, "Overwrite missing managed files when manifest already exists")
 	dryRun := fs.Bool("dry-run", false, "Report changes without writing files")
@@ -147,6 +148,7 @@ func runAdd(app *engine.App, args []string) error {
 	args = reorderArgs(args, map[string]bool{
 		"--type":        true,
 		"--name":        true,
+		"--skill":       true,
 		"--layout":      true,
 		"--source-type": true,
 		"--source-path": true,
@@ -159,6 +161,7 @@ func runAdd(app *engine.App, args []string) error {
 	fs.SetOutput(os.Stderr)
 	resourceType := fs.String("type", "", "Resource type: "+resourceTypeUsage())
 	name := fs.String("name", "", "Override resource name")
+	skill := fs.String("skill", "", "Skill name to select when discovering skills in a git repository")
 	layout := fs.String("layout", "", "Resource layout: file|dir")
 	sourceType := fs.String("source-type", "", "Source type: git|url|archive")
 	sourcePath := fs.String("source-path", "", "Path inside a git repository when it cannot be inferred from the URL")
@@ -173,11 +176,19 @@ func runAdd(app *engine.App, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *resourceType == "" {
-		return failf(2, "--type is required")
-	}
 	if fs.NArg() != 1 {
-		return failf(2, "usage: ctxpm add <source-url> --type <type> [options]")
+		return failf(2, "usage: ctxpm add <source-url|owner/repo[@skill]> [--type <type>] [options]")
+	}
+	resolvedType := strings.TrimSpace(*resourceType)
+	if resolvedType == "" {
+		if strings.TrimSpace(*skill) != "" {
+			resolvedType = "skill"
+		} else if sh, ok := source.ParseGitHubShorthand(fs.Arg(0)); ok && sh.Skill != "" {
+			resolvedType = "skill"
+		}
+	}
+	if resolvedType == "" {
+		return failf(2, "--type is required")
 	}
 
 	var progress func(engine.ProgressEvent)
@@ -189,8 +200,9 @@ func runAdd(app *engine.App, args []string) error {
 
 	result, err := app.Add(context.Background(), engine.AddOptions{
 		SourceURL:    fs.Arg(0),
-		Type:         *resourceType,
+		Type:         resolvedType,
 		Name:         *name,
+		Skill:        *skill,
 		Layout:       *layout,
 		SourceType:   *sourceType,
 		SourcePath:   *sourcePath,
@@ -548,6 +560,8 @@ func printMaybeJSON(value any, jsonOutput bool) error {
 
 func writeProgressLine(w io.Writer, ev engine.ProgressEvent) {
 	switch ev.Phase {
+	case engine.ProgressResolve:
+		fmt.Fprintf(w, "resolving %s...\n", ev.Name)
 	case engine.ProgressStart:
 		fmt.Fprintf(w, "installing %s...\n", ev.Name)
 	case engine.ProgressDone:
@@ -591,6 +605,8 @@ func printHelp(w *os.File) {
 		"  ctxpm manifest capabilities --json",
 		"  ctxpm manifest migrate --to 2.0 --dry-run",
 		"  ctxpm init --agent codex",
+		"  ctxpm add vercel-labs/agent-skills@web-design-guidelines",
+		"  ctxpm add vercel-labs/agent-skills --skill web-design-guidelines",
 		"  ctxpm add https://github.com/example/ai/tree/main/skills/reviewer --type skill",
 		"  ctxpm add https://gitlab.company.com/team/ai-resources.git --type rule --source-path rules/security",
 		"  ctxpm doctor",

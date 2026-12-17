@@ -26,7 +26,7 @@ type CompatibilityLinksDoctorResult struct {
 
 func managedDiscoveryDirs(agents []string, filterType string) []string {
 	dirs := []string{}
-	for _, agent := range agents {
+	for _, agent := range manifest.EffectiveAgents(agents) {
 		prefix := manifest.AgentCompatibilityPrefix(agent)
 		if prefix == "" {
 			continue

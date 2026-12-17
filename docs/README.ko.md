@@ -36,7 +36,7 @@ Bear.CTXPM v0.1은 먼저 프로토콜이며, 반드시 설치해야 하는 도�
 
 ### dependency
 
-`dependency`는 프로젝트가 의존하는 외부 AI 리소스를 의미합니다. OCI registry, Git repository, 로컬 파일 경로, 또는 향후 확장될 다른 소스에서 올 수 있습니다. 해당 내용은 기본적으로 버전 관리에 포함하지 않지만, 논리적 선언은 `ctxpm.yaml`에 유지됩니다.
+`dependency`는 프로젝트가 의존하는 외부 AI 리소스를 의미합니다. Git 저장소, 직접 URL, 아카이브(archive), 또는 향후 확장될 다른 소스에서 올 수 있습니다. 해당 내용은 기본적으로 버전 관리에 포함하지 않지만, 논리적 선언은 `ctxpm.yaml`에 유지됩니다.
 
 ### package
 
@@ -106,8 +106,6 @@ project/
 - 내부와 외부 분리: 외부 리소스와 프로젝트 내부 리소스는 저장 위치, 버전 관리 정책, 생명주기에서 명확히 분리됩니다.
 - 완전한 오픈 소스: 프로젝트는 성숙한 오픈 소스 방식으로 발전하며, 가능한 한 기존 오픈 소스 인프라를 재사용합니다.
 
-`.ctxpm/AGENTS.md`, `ctxpm.yaml`, 루트 진입점 심볼릭 링크를 Git에 커밋하면 clone 직후 지침을 읽을 수 있습니다. clone 후 `ctxpm install`을 실행해 무시된 의존성을 복원하고 로컬 hook을 설정하세요. clone에는 ctxpm의 저장소 로컬 hook 설정이 포함되지 않지만 Git은 템플릿이나 전역 설정으로 제공된 hook을 실행할 수 있습니다. Windows 등에서 링크가 일반 파일로 체크아웃되는 경우(`core.symlinks=false`) 심볼릭 링크 지원과 OS 권한을 활성화한 뒤 다시 체크아웃하고 `ctxpm doctor`로 확인하세요. 기존 프로젝트는 이전 진입점 ignore 규칙을 제거하고 링크를 커밋해야 할 수 있습니다. 이전 ctxpm 릴리스에 고정된 프로젝트는 업그레이드할 때까지 이전 동작을 유지할 수 있습니다.
-
 ## AI 표준 워크플로
 
 AI가 Bear.CTXPM 프로젝트를 맡을 때는 다음 흐름을 따르는 것이 좋습니다.
@@ -118,6 +116,18 @@ AI가 Bear.CTXPM 프로젝트를 맡을 때는 다음 흐름을 따르는 것이
 4. 작업 컨텍스트에 따라 어떤 리소스를 읽어야 하는지 판단합니다. 프로젝트 이력이나 기존 의사결정에 의존하는 작업에서는 `memory` 리소스도 필요에 따라 읽습니다.
 5. `.ctxpm/AGENTS.md` 안의 `ctxpm` 관리 블록을 유지하고, agent별 루트 엔트리포인트 alias가 그 canonical source file과 계속 동기화되도록 합니다.
 6. 안전하게 작업을 완료할 수 없을 때는 문제를 보고하고 정리 제안을 제공합니다.
+
+`.ctxpm/AGENTS.md`, `ctxpm.yaml`, 루트 진입점 심볼릭 링크를 Git에 커밋하면 의존성을 복원하기 전에도 clone 직후 지침을 읽을 수 있습니다. Windows 등에서 링크가 일반 파일로 체크아웃되는 경우(`core.symlinks=false`) 심볼릭 링크 지원과 OS 권한을 활성화한 뒤 다시 체크아웃하고 `ctxpm doctor`로 확인하세요. 기존 프로젝트는 이전 진입점 ignore 규칙을 제거하고 링크를 커밋해야 할 수 있습니다. 이전 ctxpm 릴리스에 고정된 프로젝트는 업그레이드할 때까지 이전 동작을 유지할 수 있습니다.
+
+진입점을 생성하거나 복구한 후 ctxpm은 커밋할 수 있도록 정확한 루트 고정 ignore 규칙(예: `/AGENTS.md`)을 자동으로 제거합니다. 더 넓은 규칙이나 외부에서 설정된 ignore 규칙은 그대로 유지되며 검토 대상으로 보고됩니다.
+
+## Git 의존성 복원
+
+`ctxpm.yaml`은 각 외부 의존성을 기본적으로 유동 `latest`(`version` 생략)로 선언하거나 구체적인 버전으로 고정합니다. `ctxpm install`은 고정 버전을 복원하고 유동 `latest` 의존성을 최신 업스트림 리비전으로 동기화하며, 무시된 로컬 상태(`.ctxpm/state/installed.json`)와 Git 객체 캐시를 사용해 변경되지 않은 의존성은 다시 가져오지 않습니다. 업데이트 확인 및 적용(고정 버전 갱신 포함)에는 `ctxpm check-updates`와 확인 기반 `ctxpm update` 워크플로를 사용하세요.
+
+GitHub 리소스 업데이트 확인 시 ctxpm은 기존 GitHub CLI 또는 Git 자격 증명을 사용할 수 있습니다. 비공개 리소스를 설치하려면 Git에 읽기 권한이 필요합니다.
+
+`ctxpm init`과 `ctxpm install`은 기본적으로 저장소 로컬 hook을 설정하여 `checkout`, 병합 기반 `pull`, `rebase`, `pull --rebase` 이후 자동으로 `ctxpm install`을 실행합니다. clone에는 ctxpm의 저장소 로컬 hook 설정이 포함되지 않으므로 clone 후 `ctxpm install`을 실행해 의존성을 복원하고 hook을 설정하세요(Git은 템플릿이나 전역 설정의 hook을 독립적으로 실행할 수 있습니다). 기존 사용자 지정 hook 경로는 변경하지 않습니다. `ctxpm doctor`로 진입점과 hook 상태를 확인하고 `ctxpm install`로 복구할 수 있으며, hook은 Git 작업을 차단하지 않습니다.
 
 ## v0.1의 비목표
 
@@ -139,16 +149,16 @@ Bear.CTXPM은 AI 리소스를 장기적으로 유지 관리하려는 프로젝�
 - 여러 AI agent가 같은 프로젝트 안에서 일관된 리소스 엔트리포인트를 읽어야 하는 경우.
 - 특정 도구 체인에 묶이지 않고 AI 리소스 관리 규약을 세우고 싶은 경우.
 
+## 소스별로 묶은 설정(스키마 2.0)
+
+스키마 2.0은 의존성을 소스별로 묶고 그룹의 `type`과 `path: skills/{name}`을
+기본값으로 사용합니다. 각 리소스의 버전(생략 시 유동 `latest`)과 업데이트는 독립적이며 로컬 경로는 자동으로
+생성됩니다. 일반 명령과 새 `init`은 1.0을 유지합니다. 프로젝트 로컬 CLI를 먼저
+업데이트하고 `ctxpm manifest capabilities --json`으로 지원 여부를 확인한 뒤
+`ctxpm manifest migrate --to 2.0 --dry-run`으로 변환을 미리 확인하세요.
+변환은 다운로드를 수행하지 않으며, 적용 시 `agents`를 생략(인식된 모든 agent를 등록하고 진입점·호환 심볼릭 링크·`.gitignore` 동기화)하고 의존성 고정을 해제해 생략(`latest`)으로 전환하며 `.ctxpm/state/installed.json`을 초기화하고 비표준 로컬 경로를 스키마 2.0 파생 경로로 재배치합니다.
+[형식 참조](../resources/skills/ctxpm/ctxpm-yaml.md#schema-20-dependencies-grouped-by-source).
+
 ## 관련 문서
 
 - [설치 지침 v0.1](../INSTALL.md)
-
-### 소스별로 묶은 설정
-
-스키마 2.0은 의존성을 소스별로 묶고 그룹의 `type`과 `path: skills/{name}`을
-기본값으로 사용합니다. 각 리소스의 버전과 업데이트는 독립적이며 로컬 경로는 자동으로
-생성됩니다. 일반 명령과 새 `init`은 1.0을 유지합니다. 프로젝트에 고정된 CLI를 먼저
-업데이트하고 `ctxpm manifest capabilities --json`으로 지원 여부를 확인한 뒤
-`ctxpm manifest migrate --to 2.0 --dry-run`으로 변환을 미리 확인하세요.
-변환은 다운로드, 버전 업데이트 또는 파일 이동을 수행하지 않습니다.
-[형식 참조](../resources/skills/ctxpm/ctxpm-yaml.md#schema-20-dependencies-grouped-by-source).

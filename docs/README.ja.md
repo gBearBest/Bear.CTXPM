@@ -36,7 +36,7 @@ Bear.CTXPM v0.1 は、まずプロトコルであり、必ずインストール�
 
 ### dependency
 
-`dependency` は、プロジェクトが依存する外部 AI リソースを表します。OCI registry、Git repository、ローカルファイルパス、または将来的に拡張されるその他のソースから取得できます。その内容はデフォルトではバージョン管理に含めませんが、論理的な宣言は `ctxpm.yaml` に保持されます。
+`dependency` は、プロジェクトが依存する外部 AI リソースを表します。Git リポジトリ、直接 URL、アーカイブ（archive）、または将来的に拡張されるその他のソースから取得できます。その内容はデフォルトではバージョン管理に含めませんが、論理的な宣言は `ctxpm.yaml` に保持されます。
 
 ### package
 
@@ -106,8 +106,6 @@ project/
 - 内外分離: 外部リソースとプロジェクト内リソースは、保存場所、バージョン管理方針、ライフサイクルを明確に分離します。
 - 完全なオープンソース: プロジェクトは成熟したオープンソースの方法で進化し、既存のオープンソース基盤を可能な限り再利用します。
 
-`.ctxpm/AGENTS.md`、`ctxpm.yaml`、ルートのエントリーポイント symlink を Git にコミットすると、clone 直後から指示を読めます。clone 後は `ctxpm install` で無視された依存関係を復元し、ローカル hook を設定してください。clone には ctxpm のリポジトリローカル hook 設定は含まれませんが、Git はテンプレートやグローバル設定で用意された hook を実行することがあります。Windows などでリンクが通常ファイルとしてチェックアウトされる場合（`core.symlinks=false`）は、symlink と OS の権限を有効にして再チェックアウトし、`ctxpm doctor` で確認してください。既存プロジェクトでは古い ignore ルールの削除とリンクのコミットが必要な場合があります。古い ctxpm に固定されたプロジェクトはアップグレードまで従来の動作を維持することがあります。
-
 ## AI の標準ワークフロー
 
 AI が Bear.CTXPM プロジェクトを引き継ぐときは、次の流れに従うことを推奨します。
@@ -118,6 +116,18 @@ AI が Bear.CTXPM プロジェクトを引き継ぐときは、次の流れに�
 4. タスクのコンテキストに応じて、読む必要があるリソースを判断する。プロジェクトの履歴や過去の判断に依存するタスクでは、`memory` リソースも必要に応じて読み込む。
 5. `.ctxpm/AGENTS.md` 内の `ctxpm` 管理ブロックを保守し、agent ごとのルートエントリーポイント alias をその canonical source file へ同期し続ける。
 6. 安全に操作を完了できない場合は、問題を報告し、整理案を提示する。
+
+`.ctxpm/AGENTS.md`、`ctxpm.yaml`、ルートのエントリーポイント symlink を Git にコミットすると、依存関係を復元する前の clone 直後から指示を読めます。Windows などでリンクが通常ファイルとしてチェックアウトされる場合（`core.symlinks=false`）は、symlink と OS の権限を有効にして再チェックアウトし、`ctxpm doctor` で確認してください。既存プロジェクトでは古い ignore ルールの削除とリンクのコミットが必要な場合があります。古い ctxpm に固定されたプロジェクトはアップグレードまで従来の動作を維持することがあります。
+
+エントリーポイントを作成・修復した際、ctxpm はコミットできるようルート固定の完全一致 ignore ルール（例: `/AGENTS.md`）を自動削除します。より広いルールや外部設定の ignore ルールはそのまま残され、確認用に報告されます。
+
+## Git 依存関係の復元
+
+`ctxpm.yaml` の外部依存関係は、デフォルトでフローティング `latest`（`version` 省略）、または具体的なバージョン固定として宣言されます。`ctxpm install` は固定バージョンを復元し、フローティング `latest` の依存関係を最新の上流リビジョンへ同期します。その際、無視されたローカル状態（`.ctxpm/state/installed.json`）と Git オブジェクトキャッシュを使用するため、変更のない依存関係は再取得されません。更新の確認と適用（固定バージョンの更新を含む）には、`ctxpm check-updates` と確認ベースの `ctxpm update` を使用してください。
+
+GitHub リソースの更新確認では、既存の GitHub CLI や Git 認証情報を利用できます。プライベートリソースのインストールには Git の読み取り権限が必要です。
+
+`ctxpm init` と `ctxpm install` はデフォルトでリポジトリローカル hook を設定し、`checkout`、マージベースの `pull`、`rebase`、`pull --rebase` の後に `ctxpm install` を自動実行します。clone には ctxpm のリポジトリローカル hook 設定が含まれないため、clone 後に `ctxpm install` を実行して依存関係を復元し hook を設定してください（Git はテンプレートやグローバル設定の hook を独立して実行する場合があります）。既存のカスタム hook パスは上書きされません。`ctxpm doctor` で状態を確認し、`ctxpm install` で修復できます。hook は Git 操作をブロックしません。
 
 ## v0.1 の非目標
 
@@ -139,16 +149,16 @@ Bear.CTXPM は、AI リソースを長期的に保守したいプロジェクト
 - 複数の AI agent が、同じプロジェクト内で一貫したリソース入口を読む必要がある。
 - 特定のツールチェーンに依存せずに、AI リソース管理の規約を確立したい。
 
+## ソースごとにまとめた設定（スキーマ 2.0）
+
+スキーマ 2.0 は依存リソースをソースごとにまとめ、グループの `type` と
+`path: skills/{name}` を既定値として使用します。各リソースのバージョン（省略時はフローティング `latest`）と更新は
+独立し、ローカルパスは自動生成されます。通常の操作と新規 `init` は 1.0 を維持します。
+プロジェクトローカルの CLI を先に更新し、`ctxpm manifest capabilities --json` で
+対応を確認してから `ctxpm manifest migrate --to 2.0 --dry-run` で変換を確認してください。
+変換はダウンロードを行いません。適用すると `agents` を省略（すべての認識済み agent を登録し、エントリーポイント・互換 symlink・`.gitignore` を同期）し、依存関係の固定を解除して省略（`latest`）にして `.ctxpm/state/installed.json` を初期化し、非標準のローカルパスをスキーマ 2.0 の導出パスへ移動します。
+[形式の詳細](../resources/skills/ctxpm/ctxpm-yaml.md#schema-20-dependencies-grouped-by-source)。
+
 ## 関連ドキュメント
 
 - [インストール手順 v0.1](../INSTALL.md)
-
-### ソースごとにまとめた設定
-
-スキーマ 2.0 は依存リソースをソースごとにまとめ、グループの `type` と
-`path: skills/{name}` を既定値として使用します。各リソースのバージョンと更新は
-独立し、ローカルパスは自動生成されます。通常の操作と新規 `init` は 1.0 を維持します。
-プロジェクトで固定した CLI を先に更新し、`ctxpm manifest capabilities --json` で
-対応を確認してから `ctxpm manifest migrate --to 2.0 --dry-run` で変換を確認してください。
-変換はダウンロード、バージョン更新、ファイル移動を行いません。
-[形式の詳細](../resources/skills/ctxpm/ctxpm-yaml.md#schema-20-dependencies-grouped-by-source)。

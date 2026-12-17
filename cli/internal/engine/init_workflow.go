@@ -52,6 +52,13 @@ func detectInitAgent(root string, requested string, m *manifest.Manifest) initDi
 		}
 	}
 	if m != nil {
+		if manifest.IsAllAgents(m.Agents) {
+			return initDiscovery{
+				agent:            manifest.AllAgentsProfile,
+				evidence:         []string{"existing manifest enrolls all agents"},
+				entrypointSource: "ctxpm.yaml",
+			}
+		}
 		if agent := detectAgentFromManifest(m); agent != "" {
 			return initDiscovery{
 				agent:            agent,
@@ -59,51 +66,17 @@ func detectInitAgent(root string, requested string, m *manifest.Manifest) initDi
 				entrypointSource: "ctxpm.yaml",
 			}
 		}
-	}
-
-	existing := map[string]string{}
-	for _, candidate := range []struct {
-		agent string
-		file  string
-	}{
-		{agent: "claude-code", file: "CLAUDE.md"},
-		{agent: "antigravity", file: "ANTIGRAVITY.md"},
-		{agent: "gemini-cli", file: "GEMINI.md"},
-		{agent: "generic", file: manifest.CanonicalEntrypointSourceFile()},
-		{agent: "generic", file: "AGENTS.md"},
-	} {
-		if _, alreadySeen := existing[candidate.agent]; alreadySeen {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(root, candidate.file)); err == nil {
-			existing[candidate.agent] = candidate.file
-		}
-	}
-	if len(existing) == 1 {
-		for agent, file := range existing {
+		if len(m.Agents) > 0 {
 			return initDiscovery{
-				agent:            agent,
-				evidence:         []string{fmt.Sprintf("detected existing root entrypoint %s", file)},
-				entrypointSource: file,
+				agent:            m.Agents[0],
+				evidence:         []string{fmt.Sprintf("preserved existing manifest agents (%s)", strings.Join(m.Agents, ", "))},
+				entrypointSource: "ctxpm.yaml",
 			}
 		}
 	}
-	if len(existing) > 1 {
-		files := make([]string, 0, len(existing))
-		for _, file := range existing {
-			files = append(files, file)
-		}
-		sort.Strings(files)
-		return initDiscovery{
-			agent:            "generic",
-			warnings:         []string{fmt.Sprintf("multiple existing root entrypoints were found (%s); merge any unique instructions into %s, then rerun `ctxpm install` so the root entrypoint filenames can be converted into compatibility symlinks", strings.Join(files, ", "), manifest.CanonicalEntrypointSourceFile())},
-			evidence:         []string{fmt.Sprintf("detected multiple existing root entrypoints: %s", strings.Join(files, ", "))},
-			entrypointSource: "ambiguous-root-entrypoints",
-		}
-	}
 	return initDiscovery{
-		agent:            "generic",
-		evidence:         []string{"no existing entrypoint was found; defaulted to generic/AGENTS.md"},
+		agent:            manifest.AllAgentsProfile,
+		evidence:         []string{"defaulted to all agents"},
 		entrypointSource: "default",
 	}
 }

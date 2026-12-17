@@ -48,16 +48,9 @@ Prioritize the following profiles:
 
 If the user does not clearly specify one:
 
-1. First check whether the project root already contains any of these files:
-   - `.ctxpm/AGENTS.md`
-   - `AGENTS.md`
-   - `CLAUDE.md`
-   - `ANTIGRAVITY.md`
-   - `GEMINI.md`
-2. If `.ctxpm/AGENTS.md` or `AGENTS.md` exists, prefer `generic` (or `codex` if Codex is detected).
-3. If one of the agent-specific files exists, prefer the corresponding profile.
-4. If none of the known entrypoint files exists, ask the user which agent they primarily use.
-5. If the user is still unsure, default to `generic`.
+1. By default, `ctxpm init` enrolls `all` recognized agents (omitting `agents` in `ctxpm.yaml`) so every supported agent can discover managed resources automatically.
+2. Only pass `--agent <profile>` when the user wants to limit enrollment to a specific agent profile.
+3. If you are inspecting an existing project manually, check whether the project root already contains `.ctxpm/AGENTS.md`, `AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, or `GEMINI.md`.
 
 The mapping between agents and default root entrypoint filenames is:
 
@@ -74,7 +67,7 @@ The mapping between agents and default root entrypoint filenames is:
 | `grok` | `AGENTS.md` |
 | `generic` | `AGENTS.md` |
 
-In the shared-entrypoint model, `.ctxpm/AGENTS.md` is the canonical managed source file. All root-level entrypoint filenames (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, `GEMINI.md`) are compatibility symlinks that point directly to `.ctxpm/AGENTS.md` and should be kept out of version control via `.gitignore`.
+In the shared-entrypoint model, `.ctxpm/AGENTS.md` is the canonical managed source file. All root-level entrypoint filenames (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, `GEMINI.md`) are symlinks that point directly to `.ctxpm/AGENTS.md` and should be committed to Git along with `.ctxpm/AGENTS.md` and `ctxpm.yaml`.
 
 ---
 
@@ -160,7 +153,7 @@ When installing or updating an external `dependency`, record a stable source ide
 - If the resource root is a non-Git directory, compute `version: sha256tree:<hex>` from the full directory tree.
 - The entry file is the file the AI agent should read first inside the resource root, such as `SKILL.md`, `MEMORY.md`, a rule file, a prompt file, a spec entry file, or an MCP configuration file.
 - If a multi-file URL resource is used, explicitly list all member files and record the root as `layout: dir`.
-- Do not use branch names, tags, `latest`, filenames, timestamps, or vague release labels as the version value for ordinary external AI resources. The registered `ctxpm` release unit is the sole exception and uses a stable `vX.Y.Z` GitHub Release tag.
+- Dependency `version` defaults to floating `latest` when omitted (`ctxpm init` and `ctxpm add` omit `version` and record the resolved concrete version in `.ctxpm/state/installed.json`). When pinning a concrete version in `ctxpm.yaml`, do not use branch names, tags, filenames, timestamps, or vague release labels — use the concrete hash formats above (or a stable `vX.Y.Z` GitHub Release tag for the registered `ctxpm` release unit).
 - If the source hash cannot be confirmed, mark the version as unresolved in the installation report instead of inventing a value.
 
 This recorded identity is the baseline for future external resource update detection and update decisions.
@@ -175,6 +168,7 @@ Organize the project into the following minimal structure:
 project/
   ctxpm.yaml
   .ctxpm/
+    AGENTS.md
     dependencies/
       skills/
       rules/
@@ -189,10 +183,10 @@ project/
       prompts/
       memories/
       mcp/
-  AGENTS.md
-  CLAUDE.md -> AGENTS.md
-  ANTIGRAVITY.md -> AGENTS.md
-  GEMINI.md -> AGENTS.md
+  AGENTS.md -> .ctxpm/AGENTS.md
+  CLAUDE.md -> .ctxpm/AGENTS.md
+  ANTIGRAVITY.md -> .ctxpm/AGENTS.md
+  GEMINI.md -> .ctxpm/AGENTS.md
 ```
 
 Do not create the following as required artifacts for v0.1:
@@ -278,7 +272,7 @@ Recommended verification flow:
 
 Then scan all possible AI resources in the project, including but not limited to:
 
-- Existing `AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`
+- Existing `AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, `GEMINI.md`
 - Existing canonical resources already stored under `.ctxpm/packages/` and `.ctxpm/dependencies/` that are not yet recorded in `ctxpm.yaml`
 - `skills/`
 - `rules/`
@@ -393,7 +387,7 @@ When a resource is a project-local asset:
 4. By default, create compatibility symlinks for the migrated resource in every confirmed agent's recognizable discovery directories for that resource type. If the original path is one of those discovery paths, replace the original path with a compatibility symlink pointing to the migrated resource under `.ctxpm/packages/`.
 5. Add an appropriate compatibility ignore rule to `.gitignore` using the consolidation strategy in section 5.10, so the compatibility symlink or compatibility facade is not treated as the canonical tracked resource.
 6. If the original resource path was tracked by Git, try to remove it from version control with `git rm --cached` after the canonical content has been moved under `.ctxpm/packages/`.
-7. Record the canonical managed location and any compatibility symlink in `ctxpm.yaml`.
+7. Record the canonical managed location in `ctxpm.yaml` (do not add a `compatibility` field — compatibility symlinks are derived automatically from `agents`).
 8. Avoid breaking the existing semantics of user content.
 
 #### Migrate as `dependency`
@@ -408,7 +402,7 @@ When a resource is an external asset:
 6. If there is only a local copy and the remote source cannot be confirmed, record the current migrated location as the temporary local source.
 7. If the remote source is known, record `source` in `ctxpm.yaml`.
 8. If the remote source is a GitHub repository, record the most recent commit SHA that changed the resolved `source.path` at or before the installed checkout as the dependency `version`.
-9. If the remote source is a direct URL, compute the SHA-256 hash of the AI resource entry file and record `version: sha256:<hex>`.
+9. If the remote source is a direct URL and you are pinning `version`, compute `version: sha256:<hex>` for a single-file resource or `version: sha256tree:<hex>` for a multi-file directory resource (omitting `version` tracks floating `latest`).
 10. External resources should not be committed to version control by default.
 
 #### Migration Principles
@@ -427,20 +421,19 @@ Create or update `ctxpm.yaml` with at least:
 
 - `version`
 - `project.name`
-- `agents`
 - `dependencies`
 - `packages`
 
 Follow these rules:
 
-- `version` is fixed at `1`.
+- `version` is `1.0` (or `2.0` for grouped manifests; `ctxpm init` initializes `1.0`).
 - `project.name` uses the project name or root directory name.
-- `agents` contains the currently confirmed agents.
+- `agents` is optional and defaults to `all` recognized agents when omitted (or can list specific agent profiles).
 - `dependencies` records external resources.
 - `packages` records project-local resources.
-- Entrypoints are derived automatically — every declared agent uses `AGENTS.md` with managed mode. Do not add an `entrypoints` field.
+- Entrypoints are derived automatically — `.ctxpm/AGENTS.md` is the canonical managed source and root-level symlinks (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, `GEMINI.md`) point to it. Do not add an `entrypoints` field.
 - Compatibility paths are derived automatically from `agents` — do not add a `compatibility` field to any resource entry.
-- External dependencies installed from GitHub or direct URLs record a hash-based `version`.
+- External dependencies default to floating `latest` (omitted `version`, with concrete resolved versions recorded in `.ctxpm/state/installed.json`), or may pin a concrete hash/Release `version` in `ctxpm.yaml`.
 
 For the complete field-level format, follow the Bear.CTXPM source specification at [`resources/skills/ctxpm/ctxpm-yaml.md`](resources/skills/ctxpm/ctxpm-yaml.md) when it is available. When changing `ctxpm.yaml`, preserve unknown fields and unrelated entries unless they directly conflict with the requested change.
 
@@ -536,7 +529,6 @@ Template rules:
 1. Do not inject agent-specific identifiers into the managed block body. Agent profile mappings belong in `ctxpm.yaml`, not inside `AGENTS.md`.
 2. Keep the body text identical across projects unless a future Bear.CTXPM specification revision changes the canonical template.
 3. Do not add agent-specific AI resource management rules inside the managed block. Put any extra project guidance outside the managed block.
-4. If any declared agent uses multiple compatibility paths for a resource type, keep the canonical body text unchanged and record the exact paths in `ctxpm.yaml`.
 
 Canonical file rules:
 
@@ -552,7 +544,7 @@ Canonical file rules:
 
 Install an external helper skill dependency so future AI agents still have an explicit in-project workflow for creating, reading, updating, deleting, or reorganizing AI resources after the initial installation, even when the companion CLI is unavailable.
 
-The registered `ctxpm` dependency represents the complete ctxpm release unit and records a normalized GitHub Release tag such as `v0.1.14` as its version. `ctxpm update ctxpm` and `ctxpm update --all` upgrade the CLI, complete bundled skill directory, and managed entrypoint template together from the latest stable GitHub Release. `ctxpm install` does not look for a newer release: it installs the Release already locked in `ctxpm.yaml`, including its project-local CLI and embedded resources, without replacing a separate global CLI.
+The registered `ctxpm` dependency represents the complete ctxpm release unit. By default `ctxpm init` omits `version` (tracking floating `latest`), or it can be pinned to a normalized GitHub Release tag such as `v0.1.14`. `ctxpm update ctxpm` and `ctxpm update --all` upgrade the CLI, complete bundled skill directory, and managed entrypoint template together from the latest stable GitHub Release. `ctxpm install` restores a pinned Release tag or syncs a floating `latest` `ctxpm` dependency to the latest stable Release (including its project-local CLI and embedded resources) without replacing a separate global CLI.
 
 Follow the dedicated [`ctxpm` skill specification](resources/skills/ctxpm/SKILL.md).
 
@@ -583,20 +575,13 @@ If it does not include the following rules, append them:
 ```gitignore
 .ctxpm/dependencies/
 .ctxpm/state/
+.ctxpm/cache/
+.githooks/
 ```
 
 Do not ignore `.ctxpm/packages/` by default because it is a project-local asset.
 
-Also ignore generated root entrypoint alias filenames that point back to `.ctxpm/AGENTS.md`, such as:
-
-```gitignore
-AGENTS.md
-CLAUDE.md
-ANTIGRAVITY.md
-GEMINI.md
-```
-
-Do not ignore `.ctxpm/AGENTS.md`, because it is the canonical managed root entrypoint source file.
+Do not ignore `.ctxpm/AGENTS.md` or the root entrypoint symlinks (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, `GEMINI.md`) — commit them to Git along with `ctxpm.yaml` so a fresh clone can read the instructions before dependencies are restored. (`ctxpm init` and `ctxpm install` automatically remove exact root-anchored ignore rules such as `/AGENTS.md` when repairing entrypoints.)
 
 For original AI resource paths that were replaced by compatibility symlinks or compatibility facades, choose the smallest safe `.gitignore` rule that covers the compatibility surface without hiding real project-owned files.
 
@@ -712,7 +697,7 @@ After completion, the project should at least satisfy:
 4. `.ctxpm/AGENTS.md` exists as the canonical shared root entrypoint source file.
 5. `.ctxpm/AGENTS.md` contains a managed `ctxpm` block.
 6. Existing AI resources have been organized as `package` or `dependency` as much as possible.
-7. `.gitignore` ignores both `.ctxpm/dependencies/` and `.ctxpm/state/`.
+7. `.gitignore` ignores `.ctxpm/dependencies/`, `.ctxpm/state/`, `.ctxpm/cache/`, and `.githooks/`.
 8. `.ctxpm/dependencies/skills/ctxpm/SKILL.md` exists and is recorded in `ctxpm.yaml`.
 9. `.ctxpm/dependencies/skills/ctxpm/ctxpm-yaml.md` exists as a companion document for the `ctxpm` skill.
 10. `.ctxpm/dependencies/skills/ctxpm/cli/ctxpm` exists as the canonical local CLI path for the bundled `ctxpm` skill when the companion CLI was prepared.
@@ -722,7 +707,7 @@ After completion, the project should at least satisfy:
 14. Root-level entrypoint aliases such as `AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, or `GEMINI.md` point back to `.ctxpm/AGENTS.md` when those agent profiles are declared.
 15. The managed entrypoint block uses the canonical `ctxpm` template and instructs future AI agents to use `ctxpm` or the same `ctxpm` workflow before creating, reading, updating, or deleting AI resources.
 16. Future AI resources continue to be managed using the same `ctxpm` rules instead of agent default install locations.
-17. External dependencies installed from GitHub or direct URLs record hash-based `version` values in `ctxpm.yaml` for future update detection.
+17. External dependencies either track floating `latest` (with concrete resolved versions recorded in `.ctxpm/state/installed.json`) or pin concrete hash/Release `version` values in `ctxpm.yaml`.
 18. The complete YAML format lives in `.ctxpm/dependencies/skills/ctxpm/ctxpm-yaml.md`.
 19. A post-init validation pass has been completed, or any remaining validation failures have been reported explicitly.
 
@@ -750,8 +735,13 @@ Your goal is not to "generate a pile of new formats", but to make this project f
 Project initialization retains schema 1.0. After installing a Release CLI that
 supports grouped schema 2.0, inspect `ctxpm manifest capabilities --json`, preview
 with `ctxpm manifest migrate --to 2.0 --dry-run`, and apply the conversion only when
-the user requests it. The project-local CLI must match the locked Release and
-advertise support. Conversion does not install, update, or relocate resources;
-nonstandard local paths and unknown dependency sources must be organized first.
-Schema 2.0 uses group-level source/type/path declarations, per-resource overrides
-and versions, and derived local paths. Read the bundled `ctxpm-yaml.md` for details.
+the user requests it. The project-local CLI must match the locked Release (when
+pinned) and advertise support. Conversion performs no network fetches; when applied,
+it omits `agents` (enrolling all recognized agents and syncing entrypoints,
+compatibility links, and `.gitignore`), unpins dependencies to omitted (`latest`)
+while seeding `.ctxpm/state/installed.json` from previous concrete versions, and
+relocates non-standard local paths to their derived schema 2.0 paths (after
+preflight collision checks). Unknown dependency sources and target collisions must
+still be resolved before conversion. Schema 2.0 uses group-level source/type/path
+declarations, per-resource overrides and versions, and derived local paths. Read the
+bundled `ctxpm-yaml.md` for details.

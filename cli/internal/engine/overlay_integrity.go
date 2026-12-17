@@ -121,10 +121,31 @@ func overlayInstallRecordAt(localPath string, resource manifest.Resource, all []
 	return installRecord{Version: resource.Version, SourceFingerprint: sourceFingerprint(resource), ContentFingerprint: fingerprint}, nil
 }
 
-func overlayDependencyIsCurrent(root string, resource manifest.Resource, all []manifest.Resource, record installRecord) bool {
-	if resource.Source == nil || strings.TrimSpace(resource.Version) == "" || record.Version != resource.Version || record.SourceFingerprint != sourceFingerprint(resource) {
+func overlayDependencyMatchesVersion(root string, resource manifest.Resource, expectedVersion string, all []manifest.Resource, record installRecord) bool {
+	expectedVersion = strings.TrimSpace(expectedVersion)
+	if resource.Source == nil || expectedVersion == "" || manifest.IsLatestVersion(expectedVersion) {
+		return false
+	}
+	if record.Version != expectedVersion || record.SourceFingerprint != sourceFingerprint(resource) {
 		return false
 	}
 	fingerprint, err := overlayContentFingerprint(filepath.Join(root, filepath.FromSlash(resource.Path)), resource, all)
 	return err == nil && fingerprint == record.ContentFingerprint
+}
+
+func overlayDependencyIsCurrent(root string, resource manifest.Resource, all []manifest.Resource, record installRecord) bool {
+	if resource.IsLatestVersion() {
+		return false
+	}
+	return overlayDependencyMatchesVersion(root, resource, resource.Version, all, record)
+}
+
+func installedDependencyVersion(root string, resource manifest.Resource, all []manifest.Resource, record installRecord) string {
+	if !resource.IsLatestVersion() {
+		return strings.TrimSpace(resource.Version)
+	}
+	if overlayDependencyMatchesVersion(root, resource, record.Version, all, record) {
+		return strings.TrimSpace(record.Version)
+	}
+	return ""
 }

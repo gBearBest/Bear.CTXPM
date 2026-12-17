@@ -7,9 +7,9 @@ The CLI binary lives alongside this file at `cli/ctxpm` relative to the skill ro
 ## Global notes
 
 - Commands that change managed resources accept `--dry-run` to report planned changes without writing files.
-- All commands accept `--json` to emit structured output suitable for parsing.
+- Most commands accept `--json` to emit structured output suitable for parsing (exceptions: `version` and `init`; `manifest capabilities` always emits JSON).
 - Commands that fetch remote content require network access: `add`, ordinary dependency installation, `check-updates`, and `update`.
-- Commands that only read local state are safe to run at any time: `list`, `validate`, `detect`, `memory search`.
+- Commands that only read local state are safe to run at any time: `list`, `validate`, `doctor`, `memory search`, `memory suggest`, `manifest capabilities`. (`detect` is read-only unless `--agent <profile>` auto-creates missing gitignored compatibility symlinks.)
 
 ---
 
@@ -34,7 +34,7 @@ ctxpm init [--agent <profile>] [--project-name <name>] [--force] [--dry-run]
 
 | Flag | Description |
 |---|---|
-| `--agent` | Primary agent profile (e.g. `codex`, `claude-code`, `gemini-cli`, `cursor`, `kiro`, `opencode`, `grok`). Defaults to auto-detected agent or `generic`. |
+| `--agent` | Agent profile to enroll (e.g. `all`, `codex`, `claude-code`, `antigravity`, `gemini-cli`, `cursor`, `windsurf`, `kiro`, `opencode`, `grok`). Defaults to `all` (omitting `agents` in `ctxpm.yaml` to enroll all recognized agents). |
 | `--project-name` | Override the project name written into `ctxpm.yaml`. |
 | `--force` | Overwrite missing managed files when a manifest already exists. |
 | `--dry-run` | Report changes without writing files. |
@@ -45,16 +45,17 @@ Run once per project. Safe to re-run with `--force` to repair a partial initiali
 
 ## add
 
-Resolve an external AI resource from a URL, install it under `.ctxpm/dependencies/`, and register it in `ctxpm.yaml`.
+Resolve an external AI resource from a URL or GitHub shorthand (`owner/repo` or `owner/repo@skill`), install it under `.ctxpm/dependencies/`, and register it in `ctxpm.yaml` (omitting `version` so it defaults to `latest`, while recording the installed concrete version in `.ctxpm/state/installed.json`).
 
 ```
-ctxpm add <source-url> --type <type> [options]
+ctxpm add <source-url|owner/repo[@skill]> [--type <type>] [options]
 ```
 
 | Flag | Description |
 |---|---|
-| `--type` | **Required.** Resource type: `skill`, `rule`, `spec`, `prompt`, `memory`, `mcp`. |
-| `--name` | Override the resource name derived from the URL. |
+| `--type` | Resource type: `skill`, `rule`, `spec`, `prompt`, `memory`, `mcp`. Required unless `--skill` or `owner/repo@skill` shorthand is used (which defaults to `skill`). |
+| `--name` | Override the resource name derived from the URL or discovered `SKILL.md`. |
+| `--skill` | Skill name to select when auto-discovering `SKILL.md` directories in a Git repository (cannot be combined with `--source-path`). |
 | `--layout` | Resource layout: `file` or `dir`. Inferred when omitted. |
 | `--source-type` | Source type: `git`, `url`, `archive`. Inferred from URL when omitted. |
 | `--source-path` | Path inside a git repository when it cannot be inferred from the URL. |
@@ -66,9 +67,14 @@ ctxpm add <source-url> --type <type> [options]
 | `--dry-run` | Resolve and report without writing files. |
 | `--json` | Emit JSON output. |
 
+When adding a `skill` from a Git repository URL or `owner/repo` shorthand without `--source-path`, `ctxpm` scans the repository for `SKILL.md` directories (root, `skills/<name>`, `skills/.curated/<name>`, nested categories, etc.) and reads optional YAML frontmatter `name` fields. If exactly one skill is found, it is selected automatically; if multiple skills exist, select one with `--skill <name>` or `owner/repo@<name>`.
+
 Examples:
 
 ```
+ctxpm add vercel-labs/agent-skills@web-design-guidelines
+ctxpm add vercel-labs/agent-skills --skill web-design-guidelines
+ctxpm add owner/single-skill-repo --type skill
 ctxpm add https://github.com/example/ai/tree/main/skills/reviewer --type skill
 ctxpm add https://gitlab.company.com/team/ai.git --type rule --source-path rules/security
 ctxpm add https://example.com/prompt.md --type prompt
@@ -108,7 +114,7 @@ Safe, read-only. Run after manual edits to `ctxpm.yaml` or after filesystem chan
 
 ## install
 
-Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Installation uses each dependency's recorded `version` as a lock: it does not check for or select newer upstream content. For the registered `ctxpm` dependency, install the exact Release tag recorded in the manifest and restore its CLI, complete embedded skill snapshot, and entrypoint template.
+Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Pinned dependencies restore their exact recorded `version`; dependencies with omitted `version` or `version: latest` check upstream and sync to the latest revision while keeping `ctxpm.yaml` unchanged. For the registered `ctxpm` dependency, `install` restores a pinned Release tag or syncs to the latest stable Release when tracking `latest`.
 
 ```
 ctxpm install [--type <type>] [--only <name>] [--force] [--dry-run] [--json]
@@ -152,7 +158,7 @@ Scan the project for AI resource files (skills, rules, prompts, memories, MCP co
 ctxpm detect [--agent <profile>] [--json]
 ```
 
-Safe, read-only. Run on a shorter cadence than `check-updates`. After reviewing the output, use `migrate` (with user confirmation) to bring detected resources under ctxpm management. In a conversational workflow, do not narrate a no-candidate result; continue the user's current request.
+Safe to run on a shorter cadence than `check-updates` (read-only except for creating missing gitignored compatibility symlinks when `--agent` is passed for an enrolled agent). After reviewing the output, use `migrate` (with user confirmation) to bring detected resources under ctxpm management. In a conversational workflow, do not narrate a no-candidate result; continue the user's current request.
 
 ---
 
@@ -210,7 +216,7 @@ ctxpm update [<name>...] [--all] [--dry-run] [--refresh] [--json]
 | `--refresh` | Discover upstream versions again instead of using a recent valid check. |
 | `--json` | Emit JSON output. |
 
-Requires network access. Run `check-updates` first. In a conversational workflow, call this only after the user confirms the proposed update. Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; `ctxpm update --all` includes it when an update is available.
+Requires network access. Run `check-updates` first. In a conversational workflow, call this only after the user confirms the proposed update. Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; `ctxpm update --all` includes it when an update is available. When `ctxpm` is updated and the manifest can be migrated to schema `2.0` defaults (`all` agents, `latest` versions, derived paths), `update` reports a migration suggestion — preview with `ctxpm manifest migrate --to 2.0 --dry-run` and ask the user before applying.
 
 When names are supplied, update discovery checks only those dependencies. The subsequent install and compatibility repair can still inspect or restore other declared resources. `--all` reports dependencies whose update checks could not be resolved as skipped.
 
@@ -221,8 +227,6 @@ Nested dependencies form an overlay: a parent supplies the base tree, and each c
 Each independent target tree is prepared and committed together with its manifest versions and installation state. An interrupted commit is recovered before the next project write; if files were modified after interruption, recovery stops and retains the backup for inspection. Separate trees in a batch can succeed independently. Compatibility links, entrypoints, and the ctxpm self-update release are handled separately from the resource-tree transaction.
 
 If a later tree fails, the command exits with an error and reports the dependencies already applied, those that failed, and those not run. JSON output contains the same partial result and an `error` field.
-
-The Git object cache uses a new directory and is rebuilt on first use after upgrading. The previous cache is left in place.
 
 ---
 
@@ -328,12 +332,17 @@ source groups with group-level `type`/upstream `path` defaults, per-resource
 versions and overrides, and derived local paths. It is separate from `ctxpm
 migrate`, which relocates unmanaged resources.
 
-`--dry-run` returns the full preview without writing project files. Applying the
-migration uses the project write lock and recoverable transaction, preserves
-locked versions, and performs no network fetches or file moves. A registered
-ctxpm dependency must already have an installed Release CLI advertising 2.0
-support and matching the project's lock. Resolve unsupported legacy custom
-paths, unknown dependency sources, or target conflicts before conversion.
+`--dry-run` returns the full preview (including planned relocations, unpinned
+dependencies, and agent enrollment changes) without writing project files.
+Applying the migration uses the project write lock and recoverable transaction,
+performs no network fetches, omits `agents` (enrolling all recognized agents and
+syncing root entrypoints, compatibility links, and `.gitignore`), unpins
+dependencies to omitted (`latest`) while seeding `.ctxpm/state/installed.json`
+from previous concrete versions, and relocates non-standard dependency and
+package paths to their derived schema 2.0 paths. A registered ctxpm dependency
+must already have an installed CLI advertising 2.0 support (and matching the
+project's lock when pinned). Resolve unknown dependency sources or target
+conflicts before conversion.
 
 Existing 1.0 projects retain their schema during ordinary commands, and `init`
 continues to initialize 1.0. Upgrade the project CLI before explicitly converting.

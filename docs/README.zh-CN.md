@@ -36,7 +36,7 @@ Bear.CTXPM v0.1 首先是一套协议，而不是一个必须先安装的工具�
 
 ### dependency
 
-`dependency` 表示项目依赖的外部 AI 资源。它可以来自 OCI registry、Git repository、本地文件路径或未来扩展的其他来源。其内容默认不进入项目版本控制，但逻辑声明会保留在 `ctxpm.yaml` 中。
+`dependency` 表示项目依赖的外部 AI 资源。它可以来自 Git 仓库、直接 URL、压缩包（archive）或未来扩展的其他来源。其内容默认不进入项目版本控制，但逻辑声明会保留在 `ctxpm.yaml` 中。
 
 ### package
 
@@ -106,8 +106,6 @@ project/
 - 内外分离：外部资源与项目内资源在存储位置、版本控制策略和生命周期上明确区分。
 - 完全开源：项目采用成熟开源方式演进，并尽量复用现有开源基础设施。
 
-请将 `.ctxpm/AGENTS.md`、`ctxpm.yaml` 和根入口软链接提交到 Git，使新克隆的项目可以读取入口。克隆后运行 `ctxpm install`，恢复被忽略的依赖并配置本地 hook。Windows 等环境若以普通文件检出链接（`core.symlinks=false`），需要启用软链接支持及系统权限后重新检出，并使用 `ctxpm doctor` 检查。已有项目可能需要移除旧入口忽略规则并提交链接；锁定旧版 ctxpm 的项目升级前可能保留旧行为。
-
 ## AI 的标准工作流
 
 当 AI 接管一个 Bear.CTXPM 项目时，建议遵循以下流程：
@@ -119,9 +117,13 @@ project/
 5. 维护 `.ctxpm/AGENTS.md` 中的 `ctxpm` 受管区块，并确保各 agent 的根入口 alias 始终与这份 canonical 源文件同步。
 6. 在无法安全完成操作时，报告问题并给出整理建议。
 
+请将 `.ctxpm/AGENTS.md`、`ctxpm.yaml` 和根入口软链接提交到 Git，使新克隆的项目在恢复依赖前就能读取入口。Windows 等环境若以普通文件检出链接（`core.symlinks=false`），需要启用软链接支持及系统权限后重新检出，并使用 `ctxpm doctor` 检查。已有项目可能需要移除旧入口忽略规则并提交链接；锁定旧版 ctxpm 的项目升级前可能保留旧行为。
+
+创建或修复入口后，ctxpm 会自动移除精确的根目录忽略规则（例如 `/AGENTS.md`）以便提交；更宽泛或外部配置的忽略规则会保留并提示检查。
+
 ## Git 依赖恢复
 
-`ctxpm.yaml` 将每个外部依赖锁定到明确版本。`ctxpm install` 会恢复这些锁定版本，并使用被忽略的本地状态和 Git 对象缓存，因此未变化的依赖不会再次拉取。它不会发现或自行选择上游新版本；应通过 `ctxpm check-updates` 和需要确认的 `ctxpm update` 流程更新。
+`ctxpm.yaml` 中的外部依赖默认使用浮动 `latest`（省略 `version`），也可以固定到具体版本。`ctxpm install` 会恢复固定版本并将浮动 `latest` 依赖同步到最新上游版本，同时利用被忽略的本地状态（`.ctxpm/state/installed.json`）与 Git 对象缓存，避免重复拉取未变化的依赖。需要检查并应用更新（包括推进固定版本）时，请使用 `ctxpm check-updates` 和需要确认的 `ctxpm update` 流程。
 
 检查 GitHub 资源更新时，ctxpm 可以使用已有的 GitHub CLI 或 Git 凭据。安装私有资源时，Git 也需要具备仓库读取权限。
 
@@ -147,18 +149,18 @@ Bear.CTXPM 适合希望长期维护 AI 资源的项目，尤其适用于：
 - 多个 AI agent 需要在同一个项目中读取一致的资源入口。
 - 希望在不绑定特定工具链的前提下建立 AI 资源管理约定。
 
+## 按来源分组的紧凑配置（Schema 2.0）
+
+Schema 2.0 将公共 `source` 提升到依赖组，以组级 `type` 和 `path: skills/{name}`
+提供默认值；单个资源通常只需 `name`（省略 `version` 默认跟踪浮动 `latest`）或可选的固定 `version`，特殊路径由资源 `path` 覆盖。
+本地目录由工具推导生成，各资源仍独立版本控制、安装和更新。
+
+普通命令与新项目 `init` 继续保留 1.0。先升级项目本地 ctxpm，再通过
+`ctxpm manifest capabilities --json` 查看支持能力，并运行
+`ctxpm manifest migrate --to 2.0 --dry-run` 预览；确认转换后去掉 `--dry-run`。
+转换不联网；应用后会省略 `agents`（默认注册全部已识别 agent 并同步入口、兼容软链接与 `.gitignore`），将依赖解除固定为省略（`latest`）并写入 `.ctxpm/state/installed.json`，同时将非标准本地路径迁移到 Schema 2.0 推导路径。
+完整格式见 [schema 参考](../resources/skills/ctxpm/ctxpm-yaml.md#schema-20-dependencies-grouped-by-source)。
+
 ## 相关文档
 
 - [安装指令 v0.1（英文）](../INSTALL.md)
-
-### 按来源分组的紧凑配置
-
-Schema 2.0 将公共 `source` 提升到依赖组，以组级 `type` 和 `path: skills/{name}`
-提供默认值；单个资源通常只需 `name`、`version`，特殊路径由资源 `path` 覆盖。
-本地目录由工具生成，各资源仍独立锁定版本、安装和更新。
-
-普通命令与新项目 `init` 继续保留 1.0。先升级项目锁定的 ctxpm，再通过
-`ctxpm manifest capabilities --json` 查看支持能力，并运行
-`ctxpm manifest migrate --to 2.0 --dry-run` 预览；确认转换后去掉 `--dry-run`。
-转换不联网、不升级、不移动资源，无法无损表示的旧本地路径会被拒绝。
-完整格式见 [schema 参考](../resources/skills/ctxpm/ctxpm-yaml.md#schema-20-dependencies-grouped-by-source)。

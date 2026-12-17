@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -32,12 +31,33 @@ type preResolvedEntry struct {
 }
 
 type preResolvedStore struct {
-	mu    sync.Mutex
-	items map[string]preResolvedEntry
+	mu     sync.Mutex
+	items  map[string]preResolvedEntry
+	cached map[string]string
 }
 
 func newPreResolvedStore() *preResolvedStore {
-	return &preResolvedStore{items: make(map[string]preResolvedEntry)}
+	return &preResolvedStore{
+		items:  make(map[string]preResolvedEntry),
+		cached: make(map[string]string),
+	}
+}
+
+func (s *preResolvedStore) PutCached(name, version string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cached[name] = strings.TrimSpace(version)
+}
+
+func (s *preResolvedStore) TakeCached(name string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.cached[name]
+	if !ok {
+		return "", false
+	}
+	delete(s.cached, name)
+	return v, true
 }
 
 func withPreResolvedStore(ctx context.Context, store *preResolvedStore) context.Context {
@@ -98,14 +118,21 @@ func (r *resolvedResource) Close() {
 	}
 }
 
+func normalizeTargetVersion(version string) string {
+	if manifest.IsLatestVersion(version) {
+		return ""
+	}
+	return strings.TrimSpace(version)
+}
+
 func (a *App) resolveResource(ctx context.Context, resource manifest.Resource, opts resolveOptions) (*resolvedResource, error) {
 	if resource.Source == nil {
 		return nil, fmt.Errorf("resource %q has no source", resource.Name)
 	}
 	if store, _ := ctx.Value(preResolvedKey{}).(*preResolvedStore); store != nil {
-		expected := strings.TrimSpace(opts.VersionOverride)
+		expected := normalizeTargetVersion(opts.VersionOverride)
 		if expected == "" && opts.UseRecordedVersion {
-			expected = strings.TrimSpace(resource.Version)
+			expected = normalizeTargetVersion(resource.Version)
 		}
 		if res, err, ok := store.Take(resource.Name, expected); ok {
 			return res, err
@@ -124,17 +151,27 @@ func (a *App) resolveResource(ctx context.Context, resource manifest.Resource, o
 }
 
 func resolveGitCommit(ctx context.Context, cacheRepo string, resource manifest.Resource, targetVersion string) (string, error) {
-	commit := strings.TrimSpace(targetVersion)
+	commit := normalizeTargetVersion(targetVersion)
 	if commit != "" {
 		return commit, nil
 	}
+	branch := strings.TrimSpace(resource.Source.Ref)
 	ref := "refs/remotes/origin/HEAD^{commit}"
-	if branch := strings.TrimSpace(resource.Source.Ref); branch != "" {
+	if branch != "" {
 		ref = "refs/remotes/origin/" + branch + "^{commit}"
 	}
 	commit, err := runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", ref)
-	if err != nil && strings.TrimSpace(resource.Source.Ref) != "" {
-		commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", strings.TrimSpace(resource.Source.Ref)+"^{commit}")
+	if err != nil && branch != "" {
+		commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", branch+"^{commit}")
+	}
+	if err != nil && branch != "" && isShallowGitRepo(cacheRepo) {
+		// Shallow single-branch clones only fetch the default branch initially;
+		// fetch the requested branch or tag on demand.
+		if _, fetchErr := runGit(ctx, "-C", cacheRepo, "fetch", "--quiet", "--filter=blob:none", "--depth=1", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch); fetchErr == nil {
+			commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", "refs/remotes/origin/"+branch+"^{commit}")
+		} else if _, fetchErr := runGit(ctx, "-C", cacheRepo, "fetch", "--quiet", "--filter=blob:none", "--depth=1", "origin", branch); fetchErr == nil {
+			commit, err = runGit(ctx, "-C", cacheRepo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+		}
 	}
 	if err != nil {
 		return "", err
@@ -189,9 +226,9 @@ func extractResolvedGitResource(ctx context.Context, cacheRepo, commit string, r
 }
 
 func (a *App) resolveGitResource(ctx context.Context, resource manifest.Resource, opts resolveOptions) (*resolvedResource, error) {
-	targetVersion := strings.TrimSpace(opts.VersionOverride)
+	targetVersion := normalizeTargetVersion(opts.VersionOverride)
 	if targetVersion == "" && opts.UseRecordedVersion {
-		targetVersion = strings.TrimSpace(resource.Version)
+		targetVersion = normalizeTargetVersion(resource.Version)
 	}
 	githubVersion := ""
 	isGitHub := false
@@ -267,7 +304,7 @@ func extractGitTreePath(ctx context.Context, cacheRepo, commit, sourcePath, dest
 		stdinBuf.WriteByte('\n')
 	}
 
-	cmd := exec.CommandContext(ctx, "git", "-C", cacheRepo, "cat-file", "--batch")
+	cmd := gitCommand(ctx, "-C", cacheRepo, "cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(stdinBuf.String())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -417,23 +454,60 @@ func (a *App) resolveURLResource(ctx context.Context, resource manifest.Resource
 		cleanup()
 		return nil, err
 	}
-	for _, file := range files {
-		ref, err := url.Parse(file)
+	const maxURLFileConcurrency = 8
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	defer cancelFetch()
+
+	type fileFetchResult struct {
+		file    string
+		content []byte
+		err     error
+	}
+	results := make([]fileFetchResult, len(files))
+	sem := make(chan struct{}, maxURLFileConcurrency)
+	var wg sync.WaitGroup
+	for i, file := range files {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, rel string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if fetchCtx.Err() != nil {
+				results[idx] = fileFetchResult{file: rel, err: fetchCtx.Err()}
+				return
+			}
+			ref, err := url.Parse(rel)
+			if err != nil {
+				results[idx] = fileFetchResult{file: rel, err: err}
+				cancelFetch()
+				return
+			}
+			content, err := fetchURL(fetchCtx, baseURL.ResolveReference(ref).String())
+			if err != nil {
+				results[idx] = fileFetchResult{file: rel, err: err}
+				cancelFetch()
+				return
+			}
+			results[idx] = fileFetchResult{file: rel, content: content}
+		}(i, file)
+	}
+	wg.Wait()
+
+	for _, res := range results {
+		if res.err != nil {
+			cleanup()
+			return nil, res.err
+		}
+		target, err := secureArchivePath(tmpDir, res.file)
 		if err != nil {
 			cleanup()
 			return nil, err
 		}
-		content, err := fetchURL(ctx, baseURL.ResolveReference(ref).String())
-		if err != nil {
-			cleanup()
-			return nil, err
-		}
-		target := filepath.Join(tmpDir, filepath.FromSlash(file))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			cleanup()
 			return nil, err
 		}
-		if err := os.WriteFile(target, content, 0o644); err != nil {
+		if err := os.WriteFile(target, res.content, 0o644); err != nil {
 			cleanup()
 			return nil, err
 		}
@@ -531,9 +605,9 @@ func validateResolvedResource(localPath string, resource manifest.Resource) erro
 }
 
 func ensureVersionMatches(version string, resource manifest.Resource, opts resolveOptions) error {
-	expected := strings.TrimSpace(opts.VersionOverride)
+	expected := normalizeTargetVersion(opts.VersionOverride)
 	if expected == "" && opts.UseRecordedVersion {
-		expected = strings.TrimSpace(resource.Version)
+		expected = normalizeTargetVersion(resource.Version)
 	}
 	if expected != "" && expected != version {
 		return fmt.Errorf("resolved content for %s does not match expected version %s", resource.Name, expected)
