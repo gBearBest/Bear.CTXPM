@@ -300,7 +300,7 @@ func prepareBundledCLI(ctx context.Context, targetPath, projectRoot string) (str
 			warnings = append(warnings, fmt.Sprintf("could not inspect CLI source %s: %v", source, err))
 			continue
 		}
-		if err := copyFile(source, targetPath, info.Mode()); err != nil {
+		if err := replaceFileAtomically(source, targetPath, info.Mode()); err != nil {
 			warnings = append(warnings, fmt.Sprintf("could not copy CLI from %s: %v", source, err))
 			continue
 		}

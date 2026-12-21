@@ -1694,7 +1694,7 @@ func TestRebaseHookRunsOnceAndStreamsProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("git rebase: %v", err)
 	}
-	if !strings.Contains(out, "ctxpm: syncing dependencies...") || !strings.Contains(out, "installing sample...") {
+	if !strings.Contains(out, "ctxpm: syncing ctxpm CLI and dependencies...") || !strings.Contains(out, "installing sample...") {
 		t.Fatalf("rebase output missing streamed progress: %q", out)
 	}
 	runs := strings.Split(strings.TrimSpace(readFileForTest(t, filepath.Join(root, "hook-runs"))), "\n")
@@ -1716,7 +1716,7 @@ func TestRebaseHookRunsOnceAndStreamsProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("git fast-forward rebase: %v", err)
 	}
-	if !strings.Contains(out, "ctxpm: syncing dependencies...") {
+	if !strings.Contains(out, "ctxpm: syncing ctxpm CLI and dependencies...") {
 		t.Fatalf("ff rebase output missing progress header: %q", out)
 	}
 	runs = strings.Split(strings.TrimSpace(readFileForTest(t, filepath.Join(root, "hook-runs"))), "\n")

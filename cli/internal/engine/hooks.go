@@ -132,8 +132,8 @@ func managedHookFiles() map[string]string {
 		"  printf '%s\\n' 'ctxpm: automatic dependency install skipped because no ctxpm CLI is available' >&2",
 		"  exit 0",
 		"fi",
-		"printf '%s\\n' 'ctxpm: syncing dependencies...' >&2",
-		"if ! GIT_TERMINAL_PROMPT=0 \"$ctxpm_cli\" install </dev/null >/dev/null; then",
+		"printf '%s\\n' 'ctxpm: syncing ctxpm CLI and dependencies...' >&2",
+		"if ! CTXPM_GIT_HOOK=1 GIT_TERMINAL_PROMPT=0 \"$ctxpm_cli\" install </dev/null >/dev/null; then",
 		"  printf '%s\\n' 'ctxpm: automatic dependency install failed; run ctxpm install manually for details' >&2",
 		"fi",
 		"exit 0",
@@ -158,4 +158,21 @@ func managedHookFiles() map[string]string {
 		"post-merge":   forward(),
 		"post-rewrite": forward("[ \"$1\" = \"rebase\" ] || exit 0"),
 	}
+}
+
+func managedHookGitignoreRules(gitignorePath string) []string {
+	if data, err := os.ReadFile(gitignorePath); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+			if trimmed == ".githooks/" || trimmed == "/.githooks/" || trimmed == ".githooks" || trimmed == "/.githooks" {
+				return nil
+			}
+		}
+	}
+	names := make([]string, 0, len(managedHookFiles()))
+	for name := range managedHookFiles() {
+		names = append(names, hooksPath+"/"+name)
+	}
+	sort.Strings(names)
+	return names
 }

@@ -18,18 +18,22 @@ import (
 	"time"
 
 	"github.com/gBearBest/Bear.CTXPM/cli/internal/manifest"
+	"gopkg.in/yaml.v3"
 )
 
 const (
 	ctxpmReleaseGitHubOwner = "gBearBest"
 	ctxpmReleaseGitHubRepo  = "Bear.CTXPM"
 	CtxpmReleaseSyncEnv     = "CTXPM_INTERNAL_RELEASE_SYNC"
+	CtxpmReexecEnv          = "CTXPM_REEXEC"
+	CtxpmGitHookEnv         = "CTXPM_GIT_HOOK"
 )
 
 var ctxpmLatestReleaseURL = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", ctxpmReleaseGitHubOwner, ctxpmReleaseGitHubRepo)
 
 var ctxpmReleaseUpdateHook func(a *App, ctx context.Context, opts CtxpmReleaseUpdateOptions) (*CtxpmReleaseUpdateResult, error)
 var ctxpmReleaseInstallHook func(a *App, ctx context.Context, opts CtxpmReleaseUpdateOptions) (*CtxpmReleaseUpdateResult, error)
+var ctxpmReexecHook func(ctx context.Context, binaryPath, projectRoot string, installArgs []string, extraEnv []string) error
 
 func runCtxpmReleaseUpdate(a *App, ctx context.Context, opts CtxpmReleaseUpdateOptions) (*CtxpmReleaseUpdateResult, error) {
 	if ctxpmReleaseUpdateHook != nil {
@@ -43,6 +47,145 @@ func runCtxpmReleaseInstall(a *App, ctx context.Context, opts CtxpmReleaseUpdate
 		return ctxpmReleaseInstallHook(a, ctx, opts)
 	}
 	return a.InstallCtxpmRelease(ctx, opts)
+}
+
+func runCtxpmReexec(ctx context.Context, binaryPath, projectRoot string, installArgs []string, extraEnv []string) error {
+	if ctxpmReexecHook != nil {
+		return ctxpmReexecHook(ctx, binaryPath, projectRoot, installArgs, extraEnv)
+	}
+	cmdArgs := append([]string{"install"}, installArgs...)
+	cmd := exec.CommandContext(ctx, binaryPath, cmdArgs...)
+	cmd.Dir = projectRoot
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = mergeEnv(os.Environ(), extraEnv...)
+	return cmd.Run()
+}
+
+func mergeEnv(base []string, overrides ...string) []string {
+	overrideKeys := make(map[string]string, len(overrides))
+	for _, entry := range overrides {
+		if idx := strings.IndexByte(entry, '='); idx > 0 {
+			overrideKeys[entry[:idx]] = entry
+		}
+	}
+	merged := make([]string, 0, len(base)+len(overrides))
+	seen := make(map[string]bool, len(overrideKeys))
+	for _, entry := range base {
+		if idx := strings.IndexByte(entry, '='); idx > 0 {
+			key := entry[:idx]
+			if replacement, ok := overrideKeys[key]; ok {
+				if !seen[key] {
+					merged = append(merged, replacement)
+					seen[key] = true
+				}
+				continue
+			}
+		}
+		merged = append(merged, entry)
+	}
+	for _, entry := range overrides {
+		if idx := strings.IndexByte(entry, '='); idx > 0 {
+			key := entry[:idx]
+			if !seen[key] {
+				merged = append(merged, entry)
+				seen[key] = true
+			}
+		}
+	}
+	return merged
+}
+
+func projectLocalCLIPath(projectRoot string) string {
+	return filepath.Join(projectRoot, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
+}
+
+func detectCtxpmInstallTarget(root string) (target string, unsupportedSchema bool, found bool, err error) {
+	m, _, loadErr := manifest.Load(root)
+	if loadErr == nil {
+		dep, ok := findDependency(m.Dependencies, "ctxpm")
+		if !ok || !isCtxpmReleaseDependency(dep) {
+			return "", false, false, nil
+		}
+		if dep.IsLatestVersion() {
+			return manifest.DefaultDependencyVersion, false, true, nil
+		}
+		return canonicalCtxpmReleaseVersion(dep.Version), false, true, nil
+	}
+	if !strings.Contains(loadErr.Error(), "unsupported ctxpm.yaml version") {
+		return "", false, false, loadErr
+	}
+	if pinned := peekCtxpmReleaseVersionFromRawYAML(filepath.Join(root, "ctxpm.yaml")); pinned != "" {
+		return pinned, true, true, nil
+	}
+	return manifest.DefaultDependencyVersion, true, true, nil
+}
+
+func peekCtxpmReleaseVersionFromRawYAML(manifestPath string) string {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return ""
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
+		return ""
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return ""
+	}
+	deps := yamlMappingValue(root, "dependencies")
+	if deps == nil || deps.Kind != yaml.SequenceNode {
+		return ""
+	}
+	for _, entry := range deps.Content {
+		if entry.Kind != yaml.MappingNode {
+			continue
+		}
+		if name := yamlMappingScalar(entry, "name"); name == "ctxpm" {
+			if ver := canonicalCtxpmReleaseVersion(yamlMappingScalar(entry, "version")); isCtxpmReleaseVersion(ver) {
+				return ver
+			}
+			return ""
+		}
+		resources := yamlMappingValue(entry, "resources")
+		if resources == nil || resources.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, res := range resources.Content {
+			if res.Kind != yaml.MappingNode {
+				continue
+			}
+			if name := yamlMappingScalar(res, "name"); name == "ctxpm" {
+				if ver := canonicalCtxpmReleaseVersion(yamlMappingScalar(res, "version")); isCtxpmReleaseVersion(ver) {
+					return ver
+				}
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func yamlMappingScalar(node *yaml.Node, key string) string {
+	val := yamlMappingValue(node, key)
+	if val == nil || val.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return strings.TrimSpace(val.Value)
 }
 
 type CtxpmReleaseComponentCheck struct {
@@ -431,10 +574,10 @@ func synchronizeBundleWithUpdatedCLI(ctx context.Context, executable, projectRoo
 		return fmt.Errorf("updated CLI install failed: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	if isCtxpmReleaseVersion(expectedVersion) {
-		shouldPin := true
+		shouldPin := false
 		if m, _, loadErr := manifest.Load(projectRoot); loadErr == nil {
-			if dep, ok := findDependency(m.Dependencies, "ctxpm"); ok && dep.IsLatestVersion() {
-				shouldPin = false
+			if dep, ok := findDependency(m.Dependencies, "ctxpm"); ok && !dep.IsLatestVersion() {
+				shouldPin = true
 			}
 		}
 		if shouldPin {
@@ -455,6 +598,9 @@ func verifyInstalledCtxpmRelease(executable, projectRoot, expectedVersion string
 	}
 	m, _, err := manifest.Load(projectRoot)
 	if err != nil {
+		if strings.Contains(err.Error(), "unsupported ctxpm.yaml version") {
+			return nil
+		}
 		return fmt.Errorf("could not verify the ctxpm manifest version: %w", err)
 	}
 	dep, ok := findDependency(m.Dependencies, "ctxpm")

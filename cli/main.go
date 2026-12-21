@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -50,7 +51,9 @@ func main() {
 	if err := run(os.Args[1:]); err != nil {
 		var cmdErr *commandError
 		if errors.As(err, &cmdErr) {
-			fmt.Fprintln(os.Stderr, cmdErr.message)
+			if cmdErr.message != "" {
+				fmt.Fprintln(os.Stderr, cmdErr.message)
+			}
 			os.Exit(cmdErr.code)
 		}
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -274,6 +277,7 @@ func runInstall(app *engine.App, args []string) error {
 		}
 	}
 
+	fromGitHook := os.Getenv(engine.CtxpmGitHookEnv) == "1"
 	result, err := app.Install(context.Background(), engine.InstallOptions{
 		Type:                *resourceType,
 		Only:                *only,
@@ -281,10 +285,26 @@ func runInstall(app *engine.App, args []string) error {
 		DryRun:              *dryRun,
 		CurrentVersion:      cliVersion(),
 		BundledCtxpmRelease: os.Getenv(engine.CtxpmReleaseSyncEnv) == "1",
+		AllowReexec:         true,
+		ReexecArgs:          append([]string(nil), args...),
+		FromGitHook:         fromGitHook,
 		Progress:            progress,
 	})
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return &commandError{code: exitErr.ExitCode()}
+		}
 		return err
+	}
+	if result.Reexeced {
+		return nil
+	}
+	if fromGitHook && result.Status == "skipped" {
+		for _, warning := range result.Warnings {
+			fmt.Fprintln(os.Stderr, warning)
+		}
+		return nil
 	}
 	return printMaybeJSON(result, *jsonOutput)
 }
