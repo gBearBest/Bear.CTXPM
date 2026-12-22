@@ -1227,6 +1227,9 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	var warnings []string
 	if !opts.DryRun {
 		warnings = entrypointCommitGuidance(a.Root, m)
+		if opts.Only == "" && opts.Type == "" {
+			clearFailedHookInstallStatus(a.Root)
+		}
 	}
 	return &InstallResult{Status: ternary(opts.DryRun, "dry_run", "applied"), Actions: actions, RemovedLinks: removedLinks, Warnings: warnings}, nil
 }
@@ -2133,6 +2136,7 @@ type DetectResult struct {
 	Unresolved      []string               `json:"unresolved_resources,omitempty"`
 	Warnings        []string               `json:"warnings,omitempty"`
 	AgentEnrollment *AgentEnrollmentStatus `json:"agent_enrollment,omitempty"`
+	HookInstall     *HookInstallStatus     `json:"hook_install,omitempty"`
 }
 
 func (r DetectResult) Text() string {
@@ -2302,6 +2306,12 @@ func (a *App) Detect(opts DetectOptions) (*DetectResult, error) {
 			} else if !enrollment.ResourcesOK || !enrollment.CompatibilityOK {
 				result.Status = "install_required"
 			}
+		}
+	}
+	if hookStatus := readHookInstallStatus(a.Root); hookStatus != nil {
+		if warning := formatHookInstallWarning(hookStatus); warning != "" {
+			result.HookInstall = hookStatus
+			result.Warnings = append(result.Warnings, warning)
 		}
 	}
 	return result, nil

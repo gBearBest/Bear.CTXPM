@@ -1549,6 +1549,34 @@ func TestHooksEnableDoesNotReplaceCustomHooksPath(t *testing.T) {
 	}
 }
 
+func waitForHookInstallDone(t *testing.T, root string) *HookInstallStatus {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		status := readHookInstallStatus(root)
+		if status != nil && status.Status != "running" {
+			return status
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for background hook install to finish; last status = %+v", readHookInstallStatus(root))
+	return nil
+}
+
+func waitForHookInstallRunning(t *testing.T, root string) *HookInstallStatus {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		status := readHookInstallStatus(root)
+		if status != nil && status.Status == "running" {
+			return status
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for background hook install to start; last status = %+v", readHookInstallStatus(root))
+	return nil
+}
+
 func TestEnabledPostCheckoutRunsProjectCLI(t *testing.T) {
 	root := t.TempDir()
 	initGitRepoForTest(t, root)
@@ -1578,11 +1606,19 @@ func TestEnabledPostCheckoutRunsProjectCLI(t *testing.T) {
 	if _, err := runGit(context.Background(), "-C", root, "checkout", "-b", "other"); err != nil {
 		t.Fatalf("git checkout -b: %v", err)
 	}
+	waitForHookInstallDone(t, root)
 	if err := os.Remove(filepath.Join(root, "hook-ran")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Remove() error = %v", err)
 	}
+	if err := os.Remove(hookInstallStatusPath(root)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Remove(status) error = %v", err)
+	}
 	if _, err := runGit(context.Background(), "-C", root, "checkout", "-"); err != nil {
 		t.Fatalf("git checkout -: %v", err)
+	}
+	status := waitForHookInstallDone(t, root)
+	if status.Status != "succeeded" || status.Hook != "post-checkout" || status.ExitCode == nil || *status.ExitCode != 0 {
+		t.Fatalf("hook install status = %+v, want succeeded post-checkout exit 0", status)
 	}
 	if got := readFileForTest(t, filepath.Join(root, "hook-ran")); got != "install" {
 		t.Fatalf("hook command = %q, want install", got)
@@ -1689,13 +1725,21 @@ func TestRebaseHookRunsOnceAndStreamsProgress(t *testing.T) {
 	}
 
 	// Non-fast-forward rebase: post-checkout must skip while rebase is in progress,
-	// and post-rewrite must run ctxpm install once with live stderr progress.
+	// and post-rewrite must launch ctxpm install once in the background and write log/status.
 	out, err := runGit(context.Background(), "-C", root, "rebase", "-")
 	if err != nil {
 		t.Fatalf("git rebase: %v", err)
 	}
-	if !strings.Contains(out, "ctxpm: syncing ctxpm CLI and dependencies...") || !strings.Contains(out, "installing sample...") {
-		t.Fatalf("rebase output missing streamed progress: %q", out)
+	if !strings.Contains(out, "ctxpm: syncing dependencies in background (log: .ctxpm/state/hook-install.log)") {
+		t.Fatalf("rebase output missing background notice: %q", out)
+	}
+	status := waitForHookInstallDone(t, root)
+	if status.Status != "succeeded" || status.Hook != "post-rewrite" || status.ExitCode == nil || *status.ExitCode != 0 {
+		t.Fatalf("non-ff rebase hook status = %+v, want succeeded post-rewrite exit 0", status)
+	}
+	logOut := readFileForTest(t, filepath.Join(root, filepath.FromSlash(hookInstallLogRelPath)))
+	if !strings.Contains(logOut, "installing sample...") {
+		t.Fatalf("hook install log missing streamed progress: %q", logOut)
 	}
 	runs := strings.Split(strings.TrimSpace(readFileForTest(t, filepath.Join(root, "hook-runs"))), "\n")
 	if len(runs) != 1 || runs[0] != "install|0|" {
@@ -1706,22 +1750,219 @@ func TestRebaseHookRunsOnceAndStreamsProgress(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "hook-runs")); err != nil {
 		t.Fatalf("Remove() error = %v", err)
 	}
+	if err := os.Remove(hookInstallStatusPath(root)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Remove(status) error = %v", err)
+	}
 	if _, err := runGit(context.Background(), "-C", root, "checkout", "-"); err != nil {
 		t.Fatalf("git checkout -: %v", err)
 	}
+	waitForHookInstallDone(t, root)
 	if err := os.Remove(filepath.Join(root, "hook-runs")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Remove() error = %v", err)
+	}
+	if err := os.Remove(hookInstallStatusPath(root)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Remove(status) error = %v", err)
 	}
 	out, err = runGit(context.Background(), "-C", root, "rebase", "feature")
 	if err != nil {
 		t.Fatalf("git fast-forward rebase: %v", err)
 	}
-	if !strings.Contains(out, "ctxpm: syncing ctxpm CLI and dependencies...") {
-		t.Fatalf("ff rebase output missing progress header: %q", out)
+	if !strings.Contains(out, "ctxpm: syncing dependencies in background (log: .ctxpm/state/hook-install.log)") {
+		t.Fatalf("ff rebase output missing background notice: %q", out)
+	}
+	status = waitForHookInstallDone(t, root)
+	if status.Status != "succeeded" || status.Hook != "post-checkout" || status.ExitCode == nil || *status.ExitCode != 0 {
+		t.Fatalf("ff rebase hook status = %+v, want succeeded post-checkout exit 0", status)
 	}
 	runs = strings.Split(strings.TrimSpace(readFileForTest(t, filepath.Join(root, "hook-runs"))), "\n")
 	if len(runs) != 1 || runs[0] != "install|0|" {
 		t.Fatalf("ff rebase hook runs = %v, want [install|0|]", runs)
+	}
+}
+
+func TestDetachedRebaseHookFinishesRebaseBeforeInstallCompletes(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Dependencies: []manifest.Resource{},
+		Packages:     []manifest.Resource{},
+	})
+	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml", "base.txt"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "base"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "checkout", "-b", "feature"); err != nil {
+		t.Fatalf("git checkout -b feature: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "feat.txt"), []byte("feat\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "feat.txt"); err != nil {
+		t.Fatalf("git add feat.txt: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "feat"); err != nil {
+		t.Fatalf("git commit feat: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "checkout", "-"); err != nil {
+		t.Fatalf("git checkout -: %v", err)
+	}
+
+	releaseFile := filepath.Join(root, ".release-hook")
+	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
+	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	script := "#!/bin/sh\n" +
+		"i=0\n" +
+		"while [ ! -f .release-hook ] && [ \"$i\" -lt 200 ]; do\n" +
+		"  sleep 0.02\n" +
+		"  i=$((i + 1))\n" +
+		"done\n" +
+		"printf 'done\\n' >&2\n"
+	if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := New(root).EnableHooks(context.Background()); err != nil {
+		t.Fatalf("EnableHooks() error = %v", err)
+	}
+	defer func() {
+		_ = os.WriteFile(releaseFile, []byte("go\n"), 0o644)
+	}()
+
+	// Fast-forward rebase must return immediately while the mock ctxpm install is still blocked.
+	if _, err := runGit(context.Background(), "-C", root, "rebase", "feature"); err != nil {
+		t.Fatalf("git fast-forward rebase: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git", "rebase-merge")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".git/rebase-merge still exists after git rebase returned: err=%v", err)
+	}
+	running := waitForHookInstallRunning(t, root)
+	if running.Hook != "post-checkout" || running.PID <= 0 {
+		t.Fatalf("running status = %+v, want post-checkout with valid pid", running)
+	}
+	detectRunning, err := New(root).Detect(DetectOptions{})
+	if err != nil {
+		t.Fatalf("Detect() while running error = %v", err)
+	}
+	if detectRunning.HookInstall == nil || detectRunning.HookInstall.Status != "running" {
+		t.Fatalf("Detect().HookInstall = %+v, want running", detectRunning.HookInstall)
+	}
+
+	// Release the background worker and confirm it completes cleanly.
+	if err := os.WriteFile(releaseFile, []byte("go\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(release) error = %v", err)
+	}
+	done := waitForHookInstallDone(t, root)
+	if done.Status != "succeeded" {
+		t.Fatalf("final status = %+v, want succeeded", done)
+	}
+	detectDone, err := New(root).Detect(DetectOptions{})
+	if err != nil {
+		t.Fatalf("Detect() after done error = %v", err)
+	}
+	if detectDone.HookInstall != nil || len(detectDone.Warnings) != 0 {
+		t.Fatalf("Detect() after succeeded hook should be silent, got hook=%+v warnings=%v", detectDone.HookInstall, detectDone.Warnings)
+	}
+}
+
+func TestDetachedHookFailureSurfacedAndClearedByInstall(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Agents:       []string{"generic"},
+		Dependencies: []manifest.Resource{},
+		Packages:     []manifest.Resource{},
+	})
+	app := New(root)
+	if _, err := app.Install(context.Background(), InstallOptions{}); err != nil {
+		t.Fatalf("initial Install() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml", "AGENTS.md", ".ctxpm/AGENTS.md", ".gitignore"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+
+	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
+	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	failScript := "#!/bin/sh\nprintf 'install resource tree \"ui-ux-pro-max\": exit status 128\\n' >&2\nexit 1\n"
+	if err := os.WriteFile(cliPath, []byte(failScript), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "checkout", "-b", "other"); err != nil {
+		t.Fatalf("git checkout -b other: %v", err)
+	}
+	status := waitForHookInstallDone(t, root)
+	if status.Status != "failed" || status.ExitCode == nil || *status.ExitCode != 1 {
+		t.Fatalf("failed hook status = %+v, want failed exit 1", status)
+	}
+	if !strings.Contains(status.Summary, "ui-ux-pro-max") {
+		t.Fatalf("failed hook summary = %q, want ui-ux-pro-max detail", status.Summary)
+	}
+
+	detectRes, err := app.Detect(DetectOptions{})
+	if err != nil {
+		t.Fatalf("Detect() error = %v", err)
+	}
+	if detectRes.HookInstall == nil || detectRes.HookInstall.Status != "failed" {
+		t.Fatalf("Detect().HookInstall = %+v, want failed", detectRes.HookInstall)
+	}
+	if !strings.Contains(detectRes.Text(), ".ctxpm/state/hook-install.log") || !strings.Contains(detectRes.Text(), "ui-ux-pro-max") {
+		t.Fatalf("Detect().Text() = %q, want log path and error summary", detectRes.Text())
+	}
+
+	doctorRes, err := app.Doctor(context.Background())
+	if err != nil {
+		t.Fatalf("Doctor() error = %v", err)
+	}
+	if doctorRes.OK {
+		t.Fatalf("Doctor().OK = true, want false after failed hook install")
+	}
+	if !strings.Contains(doctorRes.Text(), ".ctxpm/state/hook-install.log") {
+		t.Fatalf("Doctor().Text() = %q, want hook log reference", doctorRes.Text())
+	}
+
+	// Running a full manual ctxpm install clears the stale hook failure.
+	if _, err := app.Install(context.Background(), InstallOptions{}); err != nil {
+		t.Fatalf("Install() error = %v", err)
+	}
+	if got := readHookInstallStatus(root); got != nil {
+		t.Fatalf("hook install status after manual install = %+v, want nil", got)
+	}
+	doctorRes, err = app.Doctor(context.Background())
+	if err != nil {
+		t.Fatalf("Doctor() after install error = %v", err)
+	}
+	if !doctorRes.OK {
+		t.Fatalf("Doctor() after install = %+v, want OK", doctorRes)
+	}
+}
+
+func TestReadHookInstallStatusDetectsInterruptedProcess(t *testing.T) {
+	root := t.TempDir()
+	statusPath := hookInstallStatusPath(root)
+	if err := os.MkdirAll(filepath.Dir(statusPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	raw := `{"status":"running","hook":"post-checkout","pid":999999,"log_path":".ctxpm/state/hook-install.log"}`
+	if err := os.WriteFile(statusPath, []byte(raw), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	status := readHookInstallStatus(root)
+	if status == nil || status.Status != "interrupted" {
+		t.Fatalf("readHookInstallStatus() = %+v, want interrupted", status)
 	}
 }
 

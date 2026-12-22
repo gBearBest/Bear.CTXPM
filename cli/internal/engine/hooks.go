@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,18 +11,41 @@ import (
 	"strings"
 )
 
-const hooksPath = ".githooks"
-const hookMarker = "# ctxpm-managed-git-hook"
+const (
+	hooksPath                = ".githooks"
+	hookMarker               = "# ctxpm-managed-git-hook"
+	hookInstallLogRelPath    = ".ctxpm/state/hook-install.log"
+	hookInstallStatusRelPath = ".ctxpm/state/hook-install-status.json"
+)
+
+type HookInstallStatus struct {
+	Status     string `json:"status"`
+	Hook       string `json:"hook,omitempty"`
+	PID        int    `json:"pid,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	FinishedAt string `json:"finished_at,omitempty"`
+	ExitCode   *int   `json:"exit_code,omitempty"`
+	LogPath    string `json:"log_path,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+}
 
 type HooksResult struct {
-	Status  string   `json:"status"`
-	Enabled bool     `json:"enabled"`
-	Path    string   `json:"path"`
-	Hooks   []string `json:"hooks"`
+	Status      string             `json:"status"`
+	Enabled     bool               `json:"enabled"`
+	Path        string             `json:"path"`
+	Hooks       []string           `json:"hooks"`
+	LastInstall *HookInstallStatus `json:"last_install,omitempty"`
 }
 
 func (r HooksResult) Text() string {
-	return fmt.Sprintf("Git hooks: %s\nPath: %s\n", r.Status, r.Path)
+	lines := []string{
+		fmt.Sprintf("Git hooks: %s", r.Status),
+		fmt.Sprintf("Path: %s", r.Path),
+	}
+	if r.LastInstall != nil {
+		lines = append(lines, fmt.Sprintf("Last hook install: %s", formatHookInstallDetail(r.LastInstall)))
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 func (a *App) EnableHooks(ctx context.Context) (*HooksResult, error) {
@@ -97,7 +121,139 @@ func (a *App) HooksStatus(ctx context.Context) (*HooksResult, error) {
 	} else if configured != "" {
 		status = "custom_hooks_path"
 	}
-	return &HooksResult{Status: status, Enabled: enabled, Path: configured, Hooks: names}, nil
+	return &HooksResult{
+		Status:      status,
+		Enabled:     enabled,
+		Path:        configured,
+		Hooks:       names,
+		LastInstall: readHookInstallStatus(a.Root),
+	}, nil
+}
+
+func hookInstallStatusPath(root string) string {
+	return filepath.Join(root, filepath.FromSlash(hookInstallStatusRelPath))
+}
+
+func readHookInstallStatus(root string) *HookInstallStatus {
+	data, err := os.ReadFile(hookInstallStatusPath(root))
+	if err != nil {
+		return nil
+	}
+	var status HookInstallStatus
+	if err := json.Unmarshal(data, &status); err != nil {
+		return nil
+	}
+	status.Status = strings.TrimSpace(status.Status)
+	if status.Status == "" {
+		return nil
+	}
+	if status.LogPath == "" {
+		status.LogPath = hookInstallLogRelPath
+	}
+	if status.Status == "running" && status.PID > 0 && !processAlive(status.PID) {
+		status.Status = "interrupted"
+	}
+	if status.Status == "failed" || status.Status == "interrupted" {
+		status.Summary = readHookInstallLogSummary(root, status.LogPath)
+	}
+	return &status
+}
+
+func clearFailedHookInstallStatus(root string) {
+	status := readHookInstallStatus(root)
+	if status == nil {
+		return
+	}
+	if status.Status == "failed" || status.Status == "interrupted" {
+		_ = os.Remove(hookInstallStatusPath(root))
+	}
+}
+
+func readHookInstallLogSummary(root, logRelPath string) string {
+	rel := strings.TrimSpace(logRelPath)
+	if rel == "" {
+		rel = hookInstallLogRelPath
+	}
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if len(line) > 240 {
+			return line[:237] + "..."
+		}
+		return line
+	}
+	return ""
+}
+
+func formatHookInstallDetail(status *HookInstallStatus) string {
+	if status == nil {
+		return ""
+	}
+	logPath := status.LogPath
+	if logPath == "" {
+		logPath = hookInstallLogRelPath
+	}
+	switch status.Status {
+	case "running":
+		return fmt.Sprintf("running (pid %d, log: %s)", status.PID, logPath)
+	case "failed":
+		if status.ExitCode != nil {
+			if status.Summary != "" {
+				return fmt.Sprintf("failed (exit %d): %s (log: %s)", *status.ExitCode, status.Summary, logPath)
+			}
+			return fmt.Sprintf("failed (exit %d, log: %s)", *status.ExitCode, logPath)
+		}
+		if status.Summary != "" {
+			return fmt.Sprintf("failed: %s (log: %s)", status.Summary, logPath)
+		}
+		return fmt.Sprintf("failed (log: %s)", logPath)
+	case "interrupted":
+		if status.Summary != "" {
+			return fmt.Sprintf("interrupted: %s (log: %s)", status.Summary, logPath)
+		}
+		return fmt.Sprintf("interrupted (log: %s)", logPath)
+	default:
+		return fmt.Sprintf("%s (log: %s)", status.Status, logPath)
+	}
+}
+
+func formatHookInstallWarning(status *HookInstallStatus) string {
+	if status == nil {
+		return ""
+	}
+	logPath := status.LogPath
+	if logPath == "" {
+		logPath = hookInstallLogRelPath
+	}
+	switch status.Status {
+	case "running":
+		return fmt.Sprintf("background git hook dependency sync is currently running (pid %d, log: %s)", status.PID, logPath)
+	case "failed":
+		detail := "last background git hook install failed"
+		if status.ExitCode != nil {
+			detail = fmt.Sprintf("%s (exit %d)", detail, *status.ExitCode)
+		}
+		if status.Summary != "" {
+			detail = fmt.Sprintf("%s: %s", detail, status.Summary)
+		}
+		return fmt.Sprintf("%s; inspect %s or run `ctxpm install`", detail, logPath)
+	case "interrupted":
+		detail := "last background git hook install was interrupted before finishing"
+		if status.Summary != "" {
+			detail = fmt.Sprintf("%s: %s", detail, status.Summary)
+		}
+		return fmt.Sprintf("%s; inspect %s or run `ctxpm install`", detail, logPath)
+	default:
+		return ""
+	}
 }
 
 func ensureGitRepository(ctx context.Context, root string) error {
@@ -119,6 +275,10 @@ func managedHookFiles() map[string]string {
 	helper := strings.Join([]string{
 		"#!/bin/sh",
 		hookMarker,
+		"case \"${1:-}\" in",
+		"  post-checkout|post-merge|post-rewrite) hook_name=$1 ;;",
+		"  *) hook_name=\"hook\" ;;",
+		"esac",
 		"repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0",
 		"[ -f \"$repo_root/ctxpm.yaml\" ] || exit 0",
 		"cd \"$repo_root\" || exit 0",
@@ -132,22 +292,45 @@ func managedHookFiles() map[string]string {
 		"  printf '%s\\n' 'ctxpm: automatic dependency install skipped because no ctxpm CLI is available' >&2",
 		"  exit 0",
 		"fi",
-		"printf '%s\\n' 'ctxpm: syncing ctxpm CLI and dependencies...' >&2",
-		"if ! CTXPM_GIT_HOOK=1 GIT_TERMINAL_PROMPT=0 \"$ctxpm_cli\" install </dev/null >/dev/null; then",
-		"  printf '%s\\n' 'ctxpm: automatic dependency install failed; run ctxpm install manually for details' >&2",
-		"fi",
+		"state_dir=\"$repo_root/.ctxpm/state\"",
+		"log_rel=\"" + hookInstallLogRelPath + "\"",
+		"log_file=\"$repo_root/$log_rel\"",
+		"status_file=\"$repo_root/" + hookInstallStatusRelPath + "\"",
+		"mkdir -p \"$state_dir\" || exit 0",
+		"printf '%s\\n' \"ctxpm: syncing dependencies in background (log: $log_rel)\" >&2",
+		"sh -c '",
+		"  trap \"\" HUP",
+		"  ctxpm_cli=$1",
+		"  hook_name=$2",
+		"  log_rel=$3",
+		"  status_file=$4",
+		"  pid=$$",
+		"  started_at=$(date -u +\"%Y-%m-%dT%H:%M:%SZ\")",
+		"  tmp_file=\"${status_file}.tmp.${pid}\"",
+		"  printf \"{\\n  \\\"status\\\": \\\"running\\\",\\n  \\\"hook\\\": \\\"%s\\\",\\n  \\\"pid\\\": %s,\\n  \\\"started_at\\\": \\\"%s\\\",\\n  \\\"log_path\\\": \\\"%s\\\"\\n}\\n\" \"$hook_name\" \"$pid\" \"$started_at\" \"$log_rel\" >\"$tmp_file\" && mv \"$tmp_file\" \"$status_file\"",
+		"  CTXPM_GIT_HOOK=1 GIT_TERMINAL_PROMPT=0 \"$ctxpm_cli\" install",
+		"  rc=$?",
+		"  finished_at=$(date -u +\"%Y-%m-%dT%H:%M:%SZ\")",
+		"  if [ \"$rc\" -eq 0 ]; then",
+		"    final_status=\"succeeded\"",
+		"  else",
+		"    final_status=\"failed\"",
+		"  fi",
+		"  printf \"{\\n  \\\"status\\\": \\\"%s\\\",\\n  \\\"hook\\\": \\\"%s\\\",\\n  \\\"pid\\\": %s,\\n  \\\"started_at\\\": \\\"%s\\\",\\n  \\\"finished_at\\\": \\\"%s\\\",\\n  \\\"exit_code\\\": %s,\\n  \\\"log_path\\\": \\\"%s\\\"\\n}\\n\" \"$final_status\" \"$hook_name\" \"$pid\" \"$started_at\" \"$finished_at\" \"$rc\" \"$log_rel\" >\"$tmp_file\" && mv \"$tmp_file\" \"$status_file\"",
+		"' _ \"$ctxpm_cli\" \"$hook_name\" \"$log_rel\" \"$status_file\" </dev/null >\"$log_file\" 2>&1 &",
 		"exit 0",
 		"",
 	}, "\n")
-	forward := func(extra ...string) string {
+	forward := func(hookName string, extra ...string) string {
 		lines := []string{"#!/bin/sh", hookMarker}
 		lines = append(lines, extra...)
-		lines = append(lines, "exec \"$(dirname \"$0\")/ctxpm-auto-install\"", "")
+		lines = append(lines, fmt.Sprintf("exec \"$(dirname \"$0\")/ctxpm-auto-install\" %q", hookName), "")
 		return strings.Join(lines, "\n")
 	}
 	return map[string]string{
 		"ctxpm-auto-install": helper,
 		"post-checkout": forward(
+			"post-checkout",
 			"[ \"${3:-1}\" = \"1\" ] || exit 0",
 			"git_dir=$(git rev-parse --git-dir 2>/dev/null)",
 			"if [ -n \"$git_dir\" ]; then",
@@ -155,8 +338,8 @@ func managedHookFiles() map[string]string {
 			"  [ -s \"$git_dir/rebase-merge/git-rebase-todo\" ] && exit 0",
 			"fi",
 		),
-		"post-merge":   forward(),
-		"post-rewrite": forward("[ \"$1\" = \"rebase\" ] || exit 0"),
+		"post-merge":   forward("post-merge"),
+		"post-rewrite": forward("post-rewrite", "[ \"$1\" = \"rebase\" ] || exit 0"),
 	}
 }
 
