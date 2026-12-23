@@ -10,9 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/gBearBest/Bear.CTXPM/cli/internal/manifest"
+	"gopkg.in/yaml.v3"
 )
 
 // Capability probing avoids guessing which future release first supports v2.
@@ -42,15 +44,29 @@ func probeManifestSupport(ctx context.Context, executable, schema string) (*Mani
 	return nil, fmt.Errorf("CLI %s does not support schema %s", executable, schema)
 }
 func requireProjectSchemaSupport(ctx context.Context, executable, root string) error {
-	m, _, err := manifest.Load(root)
+	schemaVersion, err := readRawManifestSchemaVersion(root)
 	if err != nil {
 		return err
 	}
-	if m.Version != manifest.GroupedManifestVersion {
+	if schemaVersion == "" || schemaVersion == manifest.CurrentManifestVersion {
 		return nil
 	}
-	_, err = probeManifestSupport(ctx, executable, m.Version)
+	_, err = probeManifestSupport(ctx, executable, schemaVersion)
 	return err
+}
+
+func readRawManifestSchemaVersion(root string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(root, "ctxpm.yaml"))
+	if err != nil {
+		return "", err
+	}
+	var header struct {
+		Version string `yaml:"version"`
+	}
+	if err := yaml.Unmarshal(data, &header); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(header.Version), nil
 }
 
 type ManifestMigrationOptions struct {
@@ -396,11 +412,12 @@ func syncMigratedDiskState(root string, m *manifest.Manifest) error {
 	if _, err := pruneStaleCtxpmLinks(root, m, "", false, nil); err != nil {
 		return err
 	}
+	gitignorePath := filepath.Join(root, ".gitignore")
 	gitignoreRules := dedupe(append(
-		[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/", ".githooks/"},
+		[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"},
 		compatibilityGitignoreRules(m.Agents, allResources)...,
 	))
-	if _, err := ensureGitignoreRules(filepath.Join(root, ".gitignore"), gitignoreRules); err != nil {
+	if _, err := ensureGitignoreRules(gitignorePath, gitignoreRules); err != nil {
 		return err
 	}
 	if _, err := migrateEntrypointGitignore(root, managedEntrypointRules(m)); err != nil {

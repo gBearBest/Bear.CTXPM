@@ -1,47 +1,31 @@
-version: 1.0
+version: 2.0
 project:
   name: Bear.CTXPM
-agents:
-  - generic
-  - claude-code
-  - codex
 update_policy:
   enabled: true
   interval: 1d
   include_self: true
 dependencies:
-  - name: ctxpm
-    type: skill
-    layout: dir
-    path: .ctxpm/dependencies/skills/ctxpm
-    entry: SKILL.md
-    source:
+  - source:
       type: git
       url: https://github.com/gBearBest/Bear.CTXPM
-      path: resources/skills/ctxpm
       ref: latest
-      entry: SKILL.md
-    version: v0.1.22
-  - name: git-commit
     type: skill
-    layout: dir
-    path: .ctxpm/dependencies/skills/git-commit
-    entry: SKILL.md
-    source:
+    path: resources/skills/{name}
+    resources:
+      - name: ctxpm
+  - source:
       type: git
       url: https://github.com/github/awesome-copilot.git
-      path: skills/git-commit
       ref: main
-      entry: SKILL.md
-    version: a8940549dcf7258a2cdaa0b7fc9a9ac7fceec466
+    type: skill
+    path: skills/{name}
+    resources:
+      - name: git-commit
 packages:
   - name: ctxpm-release
     type: skill
-    layout: dir
-    path: .ctxpm/packages/skills/ctxpm-release
-    entry: SKILL.md
   - name: ctxpm-source-boundary
     type: rule
     layout: file
-    path: .ctxpm/packages/rules/ctxpm-source-boundary.md
     entry: ctxpm-source-boundary.md

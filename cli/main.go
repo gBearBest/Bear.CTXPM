@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -50,7 +52,9 @@ func main() {
 	if err := run(os.Args[1:]); err != nil {
 		var cmdErr *commandError
 		if errors.As(err, &cmdErr) {
-			fmt.Fprintln(os.Stderr, cmdErr.message)
+			if cmdErr.message != "" {
+				fmt.Fprintln(os.Stderr, cmdErr.message)
+			}
 			os.Exit(cmdErr.code)
 		}
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -94,6 +98,8 @@ func run(args []string) error {
 		return runInstall(app, args[1:])
 	case "doctor":
 		return runDoctor(app, args[1:])
+	case "hooks":
+		return runHooks(app, args[1:])
 	case "detect":
 		return runDetect(app, args[1:])
 	case "migrate":
@@ -104,6 +110,13 @@ func run(args []string) error {
 		return runUpdate(app, args[1:])
 	case "remove":
 		return runRemove(app, args[1:])
+	case "__hook-notice":
+		if notice := app.HookNotice(); notice != "" {
+			fmt.Fprintln(os.Stderr, notice)
+		}
+		return nil
+	case "__hook-install":
+		return runHookInstall(app, args[1:])
 	case "memory":
 		return runMemory(app, args[1:])
 	default:
@@ -274,6 +287,7 @@ func runInstall(app *engine.App, args []string) error {
 		}
 	}
 
+	fromGitHook := os.Getenv(engine.CtxpmGitHookEnv) == "1"
 	result, err := app.Install(context.Background(), engine.InstallOptions{
 		Type:                *resourceType,
 		Only:                *only,
@@ -281,12 +295,235 @@ func runInstall(app *engine.App, args []string) error {
 		DryRun:              *dryRun,
 		CurrentVersion:      cliVersion(),
 		BundledCtxpmRelease: os.Getenv(engine.CtxpmReleaseSyncEnv) == "1",
+		AllowReexec:         true,
+		ReexecArgs:          append([]string(nil), args...),
+		FromGitHook:         fromGitHook,
 		Progress:            progress,
 	})
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return &commandError{code: exitErr.ExitCode()}
+		}
 		return err
 	}
+	if result.Reexeced {
+		return nil
+	}
+	if fromGitHook && result.Status == "skipped" {
+		for _, warning := range result.Warnings {
+			fmt.Fprintln(os.Stderr, warning)
+		}
+		return nil
+	}
 	return printMaybeJSON(result, *jsonOutput)
+}
+
+func runHookInstall(app *engine.App, args []string) error {
+	fs := flag.NewFlagSet("__hook-install", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	hookName := fs.String("hook", "hook", "Git hook name that triggered the install")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return app.RunHookInstall(context.Background(), engine.HookInstallOptions{
+		Hook:           *hookName,
+		CurrentVersion: cliVersion(),
+		LogToFile:      true,
+	})
+}
+
+func runHooks(app *engine.App, args []string) error {
+	if len(args) == 0 {
+		return failf(2, "usage: ctxpm hooks <status|diff|apply|discard> [options]")
+	}
+	switch args[0] {
+	case "status":
+		fs := flag.NewFlagSet("hooks status", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		jsonOutput := fs.Bool("json", false, "Emit JSON output")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		result, err := app.HooksStatus(context.Background())
+		if err != nil {
+			return err
+		}
+		return printMaybeJSON(result, *jsonOutput)
+	case "diff":
+		return runHooksDiff(app, args[1:], os.Stdout)
+	case "apply":
+		return runHooksApply(app, args[1:], os.Stdin, os.Stderr)
+	case "discard":
+		fs := flag.NewFlagSet("hooks discard", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		jsonOutput := fs.Bool("json", false, "Emit JSON output")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		result, err := app.DiscardHookPendingChanges(context.Background())
+		if err != nil {
+			return err
+		}
+		return printMaybeJSON(result, *jsonOutput)
+	default:
+		return failf(2, "unknown hooks command %q", args[0])
+	}
+}
+
+func runHooksDiff(app *engine.App, args []string, out io.Writer) error {
+	args = reorderArgs(args, map[string]bool{
+		"--file": true,
+	})
+	fs := flag.NewFlagSet("hooks diff", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	var files stringListFlag
+	fs.Var(&files, "file", "Specific pending file path to diff; repeat to select multiple files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	selected := append([]string(nil), append([]string(files), fs.Args()...)...)
+	diffText, err := app.HookPendingDiff(context.Background(), selected)
+	if err != nil {
+		return err
+	}
+	if diffText == "" {
+		_, _ = fmt.Fprint(out, (engine.HookApplyResult{Status: "no_pending_changes"}).Text())
+		return nil
+	}
+	_, _ = fmt.Fprint(out, diffText)
+	return nil
+}
+
+func runHooksApply(app *engine.App, args []string, in io.Reader, promptOut io.Writer) error {
+	args = reorderArgs(args, map[string]bool{
+		"--file": true,
+	})
+	fs := flag.NewFlagSet("hooks apply", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	yes := fs.Bool("yes", false, "Apply pending changes without interactive confirmation")
+	force := fs.Bool("force", false, "Apply pending changes even if HEAD or local files diverged")
+	jsonOutput := fs.Bool("json", false, "Emit JSON output")
+	var files stringListFlag
+	fs.Var(&files, "file", "Specific pending file path to apply; repeat to select multiple files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	selected := append([]string(nil), append([]string(files), fs.Args()...)...)
+
+	if *yes || *jsonOutput {
+		result, err := app.ApplyHookPendingChanges(context.Background(), engine.HookApplyOptions{
+			Files: selected,
+			Force: *force,
+		})
+		if err != nil {
+			return err
+		}
+		return printMaybeJSON(result, *jsonOutput)
+	}
+
+	pending, err := app.HookPendingChanges()
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		fmt.Print((engine.HookApplyResult{Status: "no_pending_changes"}).Text())
+		return nil
+	}
+
+	if len(selected) > 0 {
+		want := map[string]bool{}
+		for _, f := range selected {
+			want[filepath.ToSlash(strings.TrimSpace(f))] = true
+		}
+		filtered := make([]engine.HookPendingFile, 0, len(selected))
+		for _, item := range pending {
+			if want[item.Path] {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) != len(want) {
+			// Delegate to engine to return the exact missing-file error.
+			_, err := app.ApplyHookPendingChanges(context.Background(), engine.HookApplyOptions{
+				Files: selected,
+				Force: *force,
+			})
+			return err
+		}
+		pending = filtered
+	}
+
+	pendingPaths := make([]string, 0, len(pending))
+	fmt.Fprintf(promptOut, "Pending workspace file changes from background git hook (%d):\n", len(pending))
+	for i, item := range pending {
+		pendingPaths = append(pendingPaths, item.Path)
+		if item.IsSymlink && item.SymlinkTarget != "" {
+			fmt.Fprintf(promptOut, "  [%d] %-8s %s -> %s\n", i+1, item.Action, item.Path, item.SymlinkTarget)
+		} else {
+			fmt.Fprintf(promptOut, "  [%d] %-8s %s\n", i+1, item.Action, item.Path)
+		}
+	}
+
+	reader := bufio.NewReader(in)
+	for {
+		fmt.Fprint(promptOut, "Apply these changes to the git workspace? [a]ll / [s]elect / [v]iew diff / [d]iscard / [N]o: ")
+		answer, _ := reader.ReadString('\n')
+		choice := strings.ToLower(strings.TrimSpace(answer))
+
+		switch choice {
+		case "v", "view", "diff":
+			diffText, err := app.HookPendingDiff(context.Background(), pendingPaths)
+			if err != nil {
+				return err
+			}
+			if diffText != "" {
+				fmt.Fprint(promptOut, diffText)
+			}
+			continue
+		case "a", "all", "y", "yes":
+			result, err := app.ApplyHookPendingChanges(context.Background(), engine.HookApplyOptions{
+				Files: pendingPaths,
+				Force: *force,
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Print(result.Text())
+			return nil
+		case "s", "select":
+			chosen := []string{}
+			for _, item := range pending {
+				fmt.Fprintf(promptOut, "Apply %s %s? [y/N]: ", item.Action, item.Path)
+				line, _ := reader.ReadString('\n')
+				if resp := strings.ToLower(strings.TrimSpace(line)); resp == "y" || resp == "yes" {
+					chosen = append(chosen, item.Path)
+				}
+			}
+			if len(chosen) == 0 {
+				fmt.Fprintln(promptOut, "No files selected; pending changes left untouched.")
+				return nil
+			}
+			result, err := app.ApplyHookPendingChanges(context.Background(), engine.HookApplyOptions{
+				Files: chosen,
+				Force: *force,
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Print(result.Text())
+			return nil
+		case "d", "discard":
+			result, err := app.DiscardHookPendingChanges(context.Background())
+			if err != nil {
+				return err
+			}
+			fmt.Print(result.Text())
+			return nil
+		default:
+			fmt.Fprintln(promptOut, "Canceled; pending changes left untouched.")
+			return nil
+		}
+	}
 }
 
 func runDoctor(app *engine.App, args []string) error {
@@ -592,6 +829,7 @@ func printHelp(w *os.File) {
 		"  migrate        Migrate detected AI resources into ctxpm-managed roots",
 		"  install        Install dependencies and repair compatibility links",
 		"  doctor         Diagnose managed entrypoints and Git dependency hooks",
+		"  hooks          Inspect, apply, or discard pending background Git hook changes",
 		"  list           List dependencies and packages",
 		"  memory         Search, suggest, capture, or prune project memories",
 		"  manifest       Inspect schema capabilities or explicitly migrate configuration",

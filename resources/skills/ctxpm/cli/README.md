@@ -114,7 +114,7 @@ Safe, read-only. Run after manual edits to `ctxpm.yaml` or after filesystem chan
 
 ## install
 
-Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Pinned dependencies restore their exact recorded `version`; dependencies with omitted `version` or `version: latest` check upstream and sync to the latest revision while keeping `ctxpm.yaml` unchanged. For the registered `ctxpm` dependency, `install` restores a pinned Release tag or syncs to the latest stable Release when tracking `latest`.
+Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Pinned dependencies restore their exact recorded `version`; dependencies with omitted `version` or `version: latest` check upstream and sync to the latest revision while keeping `ctxpm.yaml` unchanged. For the registered `ctxpm` dependency, `install` resolves and syncs the target Release first (pinned tag or latest stable Release when `version` is omitted or `latest`) and re-execs the updated project-local CLI before syncing dependencies, `.ctxpm/AGENTS.md`, compatibility links, and Git hooks.
 
 ```
 ctxpm install [--type <type>] [--only <name>] [--force] [--dry-run] [--json]
@@ -136,7 +136,7 @@ When installing a parent with `--only` or `--type`, nested dependencies outside 
 
 ## doctor
 
-`ctxpm init` and `ctxpm install` enable Git hooks by default when run in a Git working tree. The hooks run `ctxpm install` after a branch checkout, merge-based pull, rebase, or rebase-based pull. They restore the versions locked in the checked-out `ctxpm.yaml`; they never run `ctxpm update`. `ctxpm doctor` reports the managed entrypoint and Git hook state. `ctxpm install` repairs or regenerates the hooks when needed.
+`ctxpm init` and `ctxpm install` enable Git hooks by default when run in a Git working tree. The hooks (`.githooks/ctxpm-auto-install` invoked by `post-checkout`, `post-merge`, and `post-rewrite`) run `ctxpm install` after a branch checkout, merge-based pull, rebase, or rebase-based pull. They sync the `ctxpm` CLI and dependencies to the pinned version in the checked-out `ctxpm.yaml` or to `latest` when `version` is omitted; they never run `ctxpm update`. If resolving or downloading the target `ctxpm` release fails (for example, offline or rate-limited) during a hook run, `ctxpm` prints a non-blocking warning and skips the sync without letting an outdated CLI modify tracked files (`ctxpm.yaml`, `.ctxpm/AGENTS.md`, `.gitignore`). `ctxpm doctor` reports the managed entrypoint and Git hook state. `ctxpm install` repairs or regenerates the hooks when needed.
 
 ```
 ctxpm doctor [--json]

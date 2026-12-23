@@ -64,6 +64,10 @@ func (a *App) Doctor(ctx context.Context) (*DoctorResult, error) {
 			result.OK = false
 			result.Issues = append(result.Issues, "Git hooks are not enabled; run `ctxpm install`")
 		}
+		if hooks.LastInstall != nil && (hooks.LastInstall.Status == "failed" || hooks.LastInstall.Status == "interrupted" || len(hooks.LastInstall.RestoredFiles) > 0) {
+			result.OK = false
+			result.Issues = append(result.Issues, formatHookInstallWarning(hooks.LastInstall))
+		}
 	}
 	return result, nil
 }

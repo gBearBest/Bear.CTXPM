@@ -278,7 +278,7 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 		resourcePlan.warnings = append(resourcePlan.warnings, bundled.Warnings...)
 
 		gitignoreRules := dedupe(append(
-			[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/", ".githooks/"},
+			[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"},
 			compatibilityGitignoreRules(m.Agents, m.Dependencies)...,
 		))
 		gitignoreRules = dedupe(append(gitignoreRules, compatibilityGitignoreRules(m.Agents, m.Packages)...))
@@ -651,6 +651,9 @@ type InstallOptions struct {
 	CurrentVersion      string
 	BundledCtxpmRelease bool
 	SkipCtxpmRelease    bool
+	AllowReexec         bool
+	ReexecArgs          []string
+	FromGitHook         bool
 	SkipDependencies    map[string]bool
 	Progress            func(ProgressEvent)
 }
@@ -690,6 +693,7 @@ type InstallResult struct {
 	Actions      []InstallAction `json:"actions"`
 	RemovedLinks []string        `json:"removed_links,omitempty"`
 	Warnings     []string        `json:"warnings,omitempty"`
+	Reexeced     bool            `json:"-"`
 }
 
 func (r InstallResult) Text() string {
@@ -720,6 +724,81 @@ func (r InstallResult) Text() string {
 
 func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 	ctx = withGitFetchScope(ctx)
+	currentCtxpmVersion := currentCtxpmManifestVersion(opts.CurrentVersion)
+	ctxpmReleaseTarget := ""
+	ctxpmMatchedTarget := ""
+	var ctxpmPreInstallResult *CtxpmReleaseUpdateResult
+
+	shouldCheckCtxpmReleaseFirst := !opts.DryRun &&
+		!opts.BundledCtxpmRelease &&
+		!opts.SkipCtxpmRelease &&
+		!opts.SkipDependencies["ctxpm"] &&
+		(opts.Only == "" || opts.Only == "ctxpm") &&
+		(opts.Type == "" || opts.Type == "skill")
+
+	if shouldCheckCtxpmReleaseFirst {
+		target, unsupportedSchema, found, err := detectCtxpmInstallTarget(a.Root)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			resolvedTarget := target
+			if resolvedTarget == manifest.DefaultDependencyVersion {
+				latest, fetchErr := fetchLatestReleaseTag(ctx)
+				if fetchErr != nil {
+					if opts.FromGitHook {
+						warning := fmt.Sprintf("ctxpm: warning: could not resolve latest ctxpm release (%v); skipping hook install to avoid modifying tracked files", fetchErr)
+						return &InstallResult{Status: "skipped", Warnings: []string{warning}}, nil
+					}
+					return nil, fmt.Errorf("failed to resolve latest ctxpm release: %w", fetchErr)
+				}
+				resolvedTarget = canonicalCtxpmReleaseVersion(latest)
+			}
+			if currentCtxpmVersion != resolvedTarget || unsupportedSchema {
+				if os.Getenv(CtxpmReexecEnv) == "1" {
+					if opts.FromGitHook {
+						warning := fmt.Sprintf("ctxpm: warning: re-execed CLI (%s) still does not match target release %s; skipping hook install to avoid modifying tracked files", currentCtxpmVersion, resolvedTarget)
+						return &InstallResult{Status: "skipped", Warnings: []string{warning}}, nil
+					}
+					return nil, fmt.Errorf("ctxpm release version mismatch after re-exec: running %s, target %s", currentCtxpmVersion, resolvedTarget)
+				}
+				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressResolve, Kind: "release", Name: "ctxpm"})
+				releaseResult, installErr := runCtxpmReleaseInstall(a, ctx, CtxpmReleaseUpdateOptions{
+					Version:        resolvedTarget,
+					CurrentVersion: currentCtxpmVersion,
+				})
+				if installErr != nil {
+					emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: "ctxpm", Status: "failed", Err: installErr})
+					if opts.FromGitHook {
+						warning := fmt.Sprintf("ctxpm: warning: could not sync ctxpm release %s (%v); skipping hook install to avoid modifying tracked files", resolvedTarget, installErr)
+						return &InstallResult{Status: "skipped", Warnings: []string{warning}}, nil
+					}
+					return nil, fmt.Errorf("failed to install ctxpm release %s: %w", resolvedTarget, installErr)
+				}
+				installedReleaseVersion := releaseResult.LatestVersion
+				if installedReleaseVersion == "" {
+					installedReleaseVersion = resolvedTarget
+				}
+				status := "installed_release"
+				if releaseResult.Status == "up_to_date" {
+					status = "installed_bundled"
+				}
+				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: "ctxpm", Status: status, Version: installedReleaseVersion})
+				if opts.AllowReexec {
+					projectCLI := projectLocalCLIPath(a.Root)
+					if err := runCtxpmReexec(ctx, projectCLI, a.Root, opts.ReexecArgs, []string{CtxpmReexecEnv + "=1"}); err != nil {
+						return nil, err
+					}
+					return &InstallResult{Status: "reexeced", Reexeced: true}, nil
+				}
+				ctxpmPreInstallResult = releaseResult
+				ctxpmReleaseTarget = resolvedTarget
+			} else {
+				ctxpmMatchedTarget = resolvedTarget
+			}
+		}
+	}
+
 	var unlock func()
 	if !opts.DryRun {
 		var err error
@@ -772,8 +851,6 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	installState := loadInstallState(a.Root)
 	installStateChanged := false
 	installedResources := []manifest.Resource{}
-	currentCtxpmVersion := currentCtxpmManifestVersion(opts.CurrentVersion)
-	ctxpmReleaseTarget := ""
 	completedTrees := map[string]bool{}
 	allResources := append(append([]manifest.Resource(nil), m.Dependencies...), m.Packages...)
 	var preStore *preResolvedStore
@@ -851,6 +928,38 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 			continue
 		}
 		if isCtxpmReleaseDependency(*dep) {
+			if ctxpmPreInstallResult != nil {
+				status := "installed_release"
+				if ctxpmPreInstallResult.Status == "up_to_date" {
+					status = "installed_bundled"
+				}
+				installedReleaseVersion := ctxpmPreInstallResult.LatestVersion
+				if installedReleaseVersion == "" {
+					installedReleaseVersion = ctxpmReleaseTarget
+				}
+				actions = append(actions, InstallAction{Kind: "release", Name: dep.Name, Status: status, Version: installedReleaseVersion})
+				installedResources = append(installedResources, *dep)
+				continue
+			}
+			if ctxpmMatchedTarget != "" {
+				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "release", Name: dep.Name})
+				bundleVersion := dep.Version
+				if !dep.IsLatestVersion() && isCtxpmReleaseVersion(currentCtxpmVersion) {
+					bundleVersion = currentCtxpmVersion
+				}
+				bundled, err := ensureBundledCtxpm(a.Root, m.Agents, bundleVersion)
+				if err != nil {
+					emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: dep.Name, Status: "failed", Err: err})
+					return nil, err
+				}
+				actions = append(actions, InstallAction{Kind: "release", Name: dep.Name, Status: "installed_bundled", Version: ctxpmMatchedTarget})
+				emitProgress(opts.Progress, ProgressEvent{Phase: ProgressDone, Kind: "release", Name: dep.Name, Status: "installed_bundled", Version: ctxpmMatchedTarget})
+				if bundled.LocalCLIStatus != "" {
+					actions = append(actions, InstallAction{Kind: "tool", Name: "ctxpm local cli", Status: bundled.LocalCLIStatus})
+				}
+				installedResources = append(installedResources, *dep)
+				continue
+			}
 			emitProgress(opts.Progress, ProgressEvent{Phase: ProgressStart, Kind: "release", Name: dep.Name})
 			if dep.IsLatestVersion() {
 				ctxpmReleaseTarget = manifest.DefaultDependencyVersion
@@ -1038,15 +1147,16 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 		}
 	}
 	if !opts.DryRun {
+		gitignorePath := filepath.Join(a.Root, ".gitignore")
 		gitignoreRules := dedupe(append(
-			[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/", ".githooks/"},
+			[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"},
 			compatibilityGitignoreRules(m.Agents, installedResources)...,
 		))
-		if _, err := ensureGitignoreRules(filepath.Join(a.Root, ".gitignore"), gitignoreRules); err != nil {
+		if _, err := ensureGitignoreRules(gitignorePath, gitignoreRules); err != nil {
 			return nil, err
 		}
 	}
-	if !opts.DryRun && ctxpmReleaseTarget != "" {
+	if !opts.DryRun && ctxpmReleaseTarget != "" && ctxpmPreInstallResult == nil {
 		emitProgress(opts.Progress, ProgressEvent{Phase: ProgressResolve, Kind: "release", Name: "ctxpm"})
 		unlock()
 		ctx = context.WithValue(ctx, projectWriteKey{}, nil)
@@ -1072,7 +1182,7 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	if !opts.DryRun {
 		// A locked release may invoke an older CLI that recreates the old rules.
 		// Reacquire the write lock before migrating after that subprocess returns.
-		if ctxpmReleaseTarget != "" {
+		if ctxpmReleaseTarget != "" && ctxpmPreInstallResult == nil {
 			var err error
 			ctx, unlock, err = acquireProjectWrite(ctx, a.Root)
 			if err != nil {
@@ -1117,6 +1227,9 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	var warnings []string
 	if !opts.DryRun {
 		warnings = entrypointCommitGuidance(a.Root, m)
+		if opts.Only == "" && opts.Type == "" {
+			clearFailedHookInstallStatus(a.Root)
+		}
 	}
 	return &InstallResult{Status: ternary(opts.DryRun, "dry_run", "applied"), Actions: actions, RemovedLinks: removedLinks, Warnings: warnings}, nil
 }
@@ -2023,6 +2136,7 @@ type DetectResult struct {
 	Unresolved      []string               `json:"unresolved_resources,omitempty"`
 	Warnings        []string               `json:"warnings,omitempty"`
 	AgentEnrollment *AgentEnrollmentStatus `json:"agent_enrollment,omitempty"`
+	HookInstall     *HookInstallStatus     `json:"hook_install,omitempty"`
 }
 
 func (r DetectResult) Text() string {
@@ -2192,6 +2306,12 @@ func (a *App) Detect(opts DetectOptions) (*DetectResult, error) {
 			} else if !enrollment.ResourcesOK || !enrollment.CompatibilityOK {
 				result.Status = "install_required"
 			}
+		}
+	}
+	if hookStatus := readHookInstallStatus(a.Root); hookStatus != nil {
+		if warning := formatHookInstallWarning(hookStatus); warning != "" {
+			result.HookInstall = hookStatus
+			result.Warnings = append(result.Warnings, warning)
 		}
 	}
 	return result, nil
@@ -2684,6 +2804,34 @@ func copyFile(sourcePath, destination string, mode os.FileMode) error {
 
 	_, err = io.Copy(output, input)
 	return err
+}
+
+func replaceFileAtomically(sourcePath, destination string, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(destination), ".ctxpm-replace-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := copyFile(sourcePath, tmpPath, mode); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, destination); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func localStatus(root string, agents []string, resource manifest.Resource) string {

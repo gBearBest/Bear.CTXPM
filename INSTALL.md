@@ -576,7 +576,6 @@ If it does not include the following rules, append them:
 .ctxpm/dependencies/
 .ctxpm/state/
 .ctxpm/cache/
-.githooks/
 ```
 
 Do not ignore `.ctxpm/packages/` by default because it is a project-local asset.
@@ -697,7 +696,7 @@ After completion, the project should at least satisfy:
 4. `.ctxpm/AGENTS.md` exists as the canonical shared root entrypoint source file.
 5. `.ctxpm/AGENTS.md` contains a managed `ctxpm` block.
 6. Existing AI resources have been organized as `package` or `dependency` as much as possible.
-7. `.gitignore` ignores `.ctxpm/dependencies/`, `.ctxpm/state/`, `.ctxpm/cache/`, and `.githooks/`.
+7. `.gitignore` ignores `.ctxpm/dependencies/`, `.ctxpm/state/`, and `.ctxpm/cache/`.
 8. `.ctxpm/dependencies/skills/ctxpm/SKILL.md` exists and is recorded in `ctxpm.yaml`.
 9. `.ctxpm/dependencies/skills/ctxpm/ctxpm-yaml.md` exists as a companion document for the `ctxpm` skill.
 10. `.ctxpm/dependencies/skills/ctxpm/cli/ctxpm` exists as the canonical local CLI path for the bundled `ctxpm` skill when the companion CLI was prepared.
