@@ -278,7 +278,7 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 		resourcePlan.warnings = append(resourcePlan.warnings, bundled.Warnings...)
 
 		gitignoreRules := dedupe(append(
-			append([]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"}, managedHookGitignoreRules(gitignorePath)...),
+			[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"},
 			compatibilityGitignoreRules(m.Agents, m.Dependencies)...,
 		))
 		gitignoreRules = dedupe(append(gitignoreRules, compatibilityGitignoreRules(m.Agents, m.Packages)...))
@@ -1149,7 +1149,7 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	if !opts.DryRun {
 		gitignorePath := filepath.Join(a.Root, ".gitignore")
 		gitignoreRules := dedupe(append(
-			append([]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"}, managedHookGitignoreRules(gitignorePath)...),
+			[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"},
 			compatibilityGitignoreRules(m.Agents, installedResources)...,
 		))
 		if _, err := ensureGitignoreRules(gitignorePath, gitignoreRules); err != nil {

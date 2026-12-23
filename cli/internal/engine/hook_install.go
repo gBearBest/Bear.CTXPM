@@ -244,6 +244,7 @@ func (a *App) runSingleHookInstallPass(ctx context.Context, opts HookInstallOpti
 
 	_, installErr := a.Install(ctx, InstallOptions{
 		CurrentVersion: opts.CurrentVersion,
+		FromGitHook:    true,
 		Progress:       opts.Progress,
 	})
 	if installErr != nil {
@@ -307,7 +308,6 @@ func buildHookManagedPathMatcher(root string) func(string) bool {
 	}
 	prefixes := []string{
 		".ctxpm/",
-		".githooks/",
 	}
 	if canonical := filepath.ToSlash(strings.TrimSpace(manifest.CanonicalEntrypointFile())); canonical != "" {
 		exact[canonical] = true

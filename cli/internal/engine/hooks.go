@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	hooksPath                  = ".githooks"
+	legacyHooksPath            = ".githooks"
 	hookMarker                 = "# ctxpm-managed-git-hook"
 	hookInstallLogRelPath      = ".ctxpm/state/hook-install.log"
 	hookInstallStatusRelPath   = ".ctxpm/state/hook-install-status.json"
@@ -73,30 +73,39 @@ func (a *App) EnableHooks(ctx context.Context) (*HooksResult, error) {
 	if err := ensureGitRepository(ctx, a.Root); err != nil {
 		return nil, err
 	}
+	localConfigured, err := localConfiguredHooksPath(ctx, a.Root)
+	if err != nil {
+		return nil, err
+	}
+	if localConfigured == legacyHooksPath {
+		if err := migrateLegacyHooksDir(ctx, a.Root); err != nil {
+			return nil, err
+		}
+	}
 	configured, err := configuredHooksPath(ctx, a.Root)
 	if err != nil {
 		return nil, err
 	}
-	if configured != "" && configured != hooksPath {
+	if configured != "" {
 		return nil, fmt.Errorf("core.hooksPath is already set to %q; ctxpm will not replace it", configured)
 	}
-	dir := filepath.Join(a.Root, hooksPath)
+	dir, displayPath, err := resolveDefaultGitHooksDir(ctx, a.Root)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	for name, content := range managedHookFiles() {
 		path := filepath.Join(dir, name)
 		if data, err := os.ReadFile(path); err == nil && !strings.Contains(string(data), hookMarker) {
-			return nil, fmt.Errorf("hook %s already exists and is not managed by ctxpm", filepath.ToSlash(filepath.Join(hooksPath, name)))
+			return nil, fmt.Errorf("hook %s already exists and is not managed by ctxpm", filepath.ToSlash(filepath.Join(displayPath, name)))
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
 			return nil, err
 		}
-	}
-	if _, err := runGit(ctx, "-C", a.Root, "config", "--local", "core.hooksPath", hooksPath); err != nil {
-		return nil, err
 	}
 	return a.HooksStatus(ctx)
 }
@@ -105,11 +114,27 @@ func (a *App) enableHooksByDefault(ctx context.Context) (string, error) {
 	if err := ensureGitRepository(ctx, a.Root); err != nil {
 		return "not_git_repository", nil
 	}
+	localConfigured, err := localConfiguredHooksPath(ctx, a.Root)
+	if err != nil {
+		return "", err
+	}
+	if localConfigured == legacyHooksPath {
+		hasCustom, err := legacyHooksDirHasCustomFiles(a.Root)
+		if err != nil {
+			return "", err
+		}
+		if hasCustom {
+			return "custom_hooks_path", nil
+		}
+		if err := migrateLegacyHooksDir(ctx, a.Root); err != nil {
+			return "", err
+		}
+	}
 	configured, err := configuredHooksPath(ctx, a.Root)
 	if err != nil {
 		return "", err
 	}
-	if configured != "" && configured != hooksPath {
+	if configured != "" {
 		return "custom_hooks_path", nil
 	}
 	result, err := a.EnableHooks(ctx)
@@ -127,25 +152,36 @@ func (a *App) HooksStatus(ctx context.Context) (*HooksResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if configured != "" {
+		return &HooksResult{
+			Status:      "custom_hooks_path",
+			Enabled:     false,
+			Path:        configured,
+			Hooks:       []string{},
+			LastInstall: readHookInstallStatus(a.Root),
+		}, nil
+	}
+	dir, displayPath, err := resolveDefaultGitHooksDir(ctx, a.Root)
+	if err != nil {
+		return nil, err
+	}
 	names := []string{}
 	for name, content := range managedHookFiles() {
-		data, err := os.ReadFile(filepath.Join(a.Root, hooksPath, name))
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err == nil && string(data) == content {
 			names = append(names, name)
 		}
 	}
 	sort.Strings(names)
-	enabled := configured == hooksPath && len(names) == len(managedHookFiles())
+	enabled := len(names) == len(managedHookFiles())
 	status := "disabled"
 	if enabled {
 		status = "enabled"
-	} else if configured != "" {
-		status = "custom_hooks_path"
 	}
 	return &HooksResult{
 		Status:      status,
 		Enabled:     enabled,
-		Path:        configured,
+		Path:        displayPath,
 		Hooks:       names,
 		LastInstall: readHookInstallStatus(a.Root),
 	}, nil
@@ -336,11 +372,88 @@ func ensureGitRepository(ctx context.Context, root string) error {
 }
 
 func configuredHooksPath(ctx context.Context, root string) (string, error) {
+	output, err := runGit(ctx, "-C", root, "config", "--get", "core.hooksPath")
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(output), nil
+}
+
+func localConfiguredHooksPath(ctx context.Context, root string) (string, error) {
 	output, err := runGit(ctx, "-C", root, "config", "--local", "--get", "core.hooksPath")
 	if err != nil {
 		return "", nil
 	}
 	return strings.TrimSpace(output), nil
+}
+
+func resolveDefaultGitHooksDir(ctx context.Context, root string) (string, string, error) {
+	output, err := runGit(ctx, "-C", root, "rev-parse", "--git-path", "hooks")
+	if err != nil {
+		return "", "", err
+	}
+	raw := strings.TrimSpace(output)
+	if raw == "" {
+		return "", "", errors.New("could not resolve git hooks directory")
+	}
+	if filepath.IsAbs(raw) {
+		absDir := filepath.Clean(raw)
+		if rel, relErr := filepath.Rel(root, absDir); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return absDir, filepath.ToSlash(rel), nil
+		}
+		return absDir, filepath.ToSlash(absDir), nil
+	}
+	absDir := filepath.Join(root, filepath.FromSlash(raw))
+	return absDir, filepath.ToSlash(filepath.Clean(raw)), nil
+}
+
+func legacyHooksDirHasCustomFiles(root string) (bool, error) {
+	dir := filepath.Join(root, legacyHooksPath)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			return true, nil
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return false, err
+		}
+		if !strings.Contains(string(data), hookMarker) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func migrateLegacyHooksDir(ctx context.Context, root string) error {
+	hasCustom, err := legacyHooksDirHasCustomFiles(root)
+	if err != nil {
+		return err
+	}
+	if hasCustom {
+		return fmt.Errorf("core.hooksPath is already set to %q with non-ctxpm hooks; ctxpm will not replace it", legacyHooksPath)
+	}
+	dir := filepath.Join(root, legacyHooksPath)
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, entry := range entries {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		_ = os.Remove(dir)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := runGit(ctx, "-C", root, "config", "--local", "--unset", "core.hooksPath"); err != nil {
+		return err
+	}
+	return nil
 }
 
 func managedHookFiles() map[string]string {
@@ -398,21 +511,4 @@ func managedHookFiles() map[string]string {
 		"post-merge":   forward("post-merge"),
 		"post-rewrite": forward("post-rewrite", "[ \"$1\" = \"rebase\" ] || exit 0"),
 	}
-}
-
-func managedHookGitignoreRules(gitignorePath string) []string {
-	if data, err := os.ReadFile(gitignorePath); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-			if trimmed == ".githooks/" || trimmed == "/.githooks/" || trimmed == ".githooks" || trimmed == "/.githooks" {
-				return nil
-			}
-		}
-	}
-	names := make([]string, 0, len(managedHookFiles()))
-	for name := range managedHookFiles() {
-		names = append(names, hooksPath+"/"+name)
-	}
-	sort.Strings(names)
-	return names
 }

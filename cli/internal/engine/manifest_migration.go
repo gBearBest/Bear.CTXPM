@@ -414,7 +414,7 @@ func syncMigratedDiskState(root string, m *manifest.Manifest) error {
 	}
 	gitignorePath := filepath.Join(root, ".gitignore")
 	gitignoreRules := dedupe(append(
-		append([]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"}, managedHookGitignoreRules(gitignorePath)...),
+		[]string{".ctxpm/dependencies/", ".ctxpm/state/", ".ctxpm/cache/"},
 		compatibilityGitignoreRules(m.Agents, allResources)...,
 	))
 	if _, err := ensureGitignoreRules(gitignorePath, gitignoreRules); err != nil {

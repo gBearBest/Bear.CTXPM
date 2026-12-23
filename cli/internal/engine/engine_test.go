@@ -1476,19 +1476,88 @@ func TestInstallUsesPersistentGitCacheForUpdatedDependency(t *testing.T) {
 func TestHooksEnableAndStatus(t *testing.T) {
 	root := t.TempDir()
 	initGitRepoForTest(t, root)
+	// Existing custom hook in .git/hooks should be preserved.
+	customHook := filepath.Join(root, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(customHook, []byte("#!/bin/sh\necho custom\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile(pre-commit) error = %v", err)
+	}
 	app := New(root)
 	enabled, err := app.EnableHooks(context.Background())
 	if err != nil {
 		t.Fatalf("EnableHooks() error = %v", err)
 	}
-	if !enabled.Enabled || enabled.Path != hooksPath || len(enabled.Hooks) != len(managedHookFiles()) {
+	if !enabled.Enabled || enabled.Path != ".git/hooks" || len(enabled.Hooks) != len(managedHookFiles()) {
 		t.Fatalf("enabled hooks = %+v", enabled)
 	}
+	if configured, err := configuredHooksPath(context.Background(), root); err != nil || configured != "" {
+		t.Fatalf("core.hooksPath = %q (err=%v), want unset", configured, err)
+	}
 	for name := range managedHookFiles() {
-		info, err := os.Stat(filepath.Join(root, hooksPath, name))
+		info, err := os.Stat(filepath.Join(root, ".git", "hooks", name))
 		if err != nil || info.Mode()&0o111 == 0 {
 			t.Fatalf("hook %s is not executable: %v", name, err)
 		}
+	}
+	if got := readFileForTest(t, customHook); got != "#!/bin/sh\necho custom\n" {
+		t.Fatalf("custom pre-commit hook was modified: %q", got)
+	}
+}
+
+func TestHooksMigrateLegacyGithooksDir(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	legacyDir := filepath.Join(root, legacyHooksPath)
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	legacyHook := "#!/bin/sh\n" + hookMarker + "\n# legacy hook\n"
+	for name := range managedHookFiles() {
+		if err := os.WriteFile(filepath.Join(legacyDir, name), []byte(legacyHook), 0o755); err != nil {
+			t.Fatalf("WriteFile(%s) error = %v", name, err)
+		}
+	}
+	if _, err := runGit(context.Background(), "-C", root, "config", "--local", "core.hooksPath", legacyHooksPath); err != nil {
+		t.Fatalf("git config core.hooksPath: %v", err)
+	}
+
+	enabled, err := New(root).EnableHooks(context.Background())
+	if err != nil {
+		t.Fatalf("EnableHooks() error = %v", err)
+	}
+	if !enabled.Enabled || enabled.Path != ".git/hooks" {
+		t.Fatalf("enabled hooks = %+v, want enabled at .git/hooks", enabled)
+	}
+	if configured, err := configuredHooksPath(context.Background(), root); err != nil || configured != "" {
+		t.Fatalf("core.hooksPath = %q (err=%v), want unset after migration", configured, err)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("legacy .githooks dir should be removed when empty, stat err = %v", err)
+	}
+}
+
+func TestHooksDoNotMigrateLegacyGithooksDirWithCustomHook(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	legacyDir := filepath.Join(root, legacyHooksPath)
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "pre-commit"), []byte("#!/bin/sh\necho custom\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile(pre-commit) error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "config", "--local", "core.hooksPath", legacyHooksPath); err != nil {
+		t.Fatalf("git config core.hooksPath: %v", err)
+	}
+
+	if _, err := New(root).EnableHooks(context.Background()); err == nil {
+		t.Fatal("EnableHooks() error = nil, want conflict when .githooks has custom hooks")
+	}
+	if configured, err := configuredHooksPath(context.Background(), root); err != nil || configured != legacyHooksPath {
+		t.Fatalf("core.hooksPath = %q (err=%v), want %q preserved", configured, err, legacyHooksPath)
+	}
+	status, err := New(root).enableHooksByDefault(context.Background())
+	if err != nil || status != "custom_hooks_path" {
+		t.Fatalf("enableHooksByDefault() = %q, %v; want custom_hooks_path, nil", status, err)
 	}
 }
 
@@ -2355,7 +2424,7 @@ func TestInstallBundledCtxpmUpdatesManagedHooks(t *testing.T) {
 	})
 
 	// Seed legacy managed hooks as written by an older ctxpm version.
-	dir := filepath.Join(root, hooksPath)
+	dir := filepath.Join(root, legacyHooksPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
@@ -2365,7 +2434,7 @@ func TestInstallBundledCtxpmUpdatesManagedHooks(t *testing.T) {
 			t.Fatalf("WriteFile(%s) error = %v", name, err)
 		}
 	}
-	if _, err := runGit(context.Background(), "-C", root, "config", "--local", "core.hooksPath", hooksPath); err != nil {
+	if _, err := runGit(context.Background(), "-C", root, "config", "--local", "core.hooksPath", legacyHooksPath); err != nil {
 		t.Fatalf("git config core.hooksPath: %v", err)
 	}
 
@@ -2417,7 +2486,10 @@ func TestInstallDoesNotOverwriteHooksWrittenByTargetRelease(t *testing.T) {
 	futureHook := "#!/bin/sh\n" + hookMarker + "\n# written by future release v0.1.99\n"
 	orig := ctxpmReleaseInstallHook
 	ctxpmReleaseInstallHook = func(a *App, ctx context.Context, opts CtxpmReleaseUpdateOptions) (*CtxpmReleaseUpdateResult, error) {
-		dir := filepath.Join(a.Root, hooksPath)
+		dir, _, err := resolveDefaultGitHooksDir(ctx, a.Root)
+		if err != nil {
+			return nil, err
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
@@ -2439,7 +2511,7 @@ func TestInstallDoesNotOverwriteHooksWrittenByTargetRelease(t *testing.T) {
 		t.Fatalf("Install() error = %v", err)
 	}
 
-	got := readFileForTest(t, filepath.Join(root, hooksPath, "ctxpm-auto-install"))
+	got := readFileForTest(t, filepath.Join(root, ".git", "hooks", "ctxpm-auto-install"))
 	if got != futureHook {
 		t.Fatalf("older active CLI overwrote hook written by target release:\ngot:\n%s\nwant:\n%s", got, futureHook)
 	}

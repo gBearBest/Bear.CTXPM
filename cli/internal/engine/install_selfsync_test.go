@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gBearBest/Bear.CTXPM/cli/internal/manifest"
 )
@@ -441,8 +442,8 @@ packages: []
 	})
 }
 
-func TestManagedHookGitignoreIgnoresOnlyManagedFiles(t *testing.T) {
-	t.Run("ignores only ctxpm-managed hook files so custom tracked hooks stay tracked", func(t *testing.T) {
+func TestManagedHookGitignoreDoesNotAddGithooksRules(t *testing.T) {
+	t.Run("does not add .githooks rules because managed hooks live in .git/hooks", func(t *testing.T) {
 		root := t.TempDir()
 		initGitRepoForTest(t, root)
 		app := New(root)
@@ -450,24 +451,20 @@ func TestManagedHookGitignoreIgnoresOnlyManagedFiles(t *testing.T) {
 			t.Fatalf("Init() error = %v", err)
 		}
 		got := readFileForTest(t, filepath.Join(root, ".gitignore"))
-		for _, want := range []string{
+		for _, unwanted := range []string{
+			".githooks/",
 			".githooks/ctxpm-auto-install",
 			".githooks/post-checkout",
 			".githooks/post-merge",
 			".githooks/post-rewrite",
 		} {
-			if !strings.Contains(got, want) {
-				t.Fatalf(".gitignore missing %q:\n%s", want, got)
-			}
-		}
-		for _, line := range strings.Split(got, "\n") {
-			if strings.TrimSpace(line) == ".githooks/" {
-				t.Fatalf(".gitignore should not ignore whole .githooks/ directory:\n%s", got)
+			if strings.Contains(got, unwanted) {
+				t.Fatalf(".gitignore should not contain %q:\n%s", unwanted, got)
 			}
 		}
 	})
 
-	t.Run("does not dirty gitignore if .githooks/ is already ignored", func(t *testing.T) {
+	t.Run("preserves existing user .githooks/ ignore rule without appending per-file rules", func(t *testing.T) {
 		root := t.TempDir()
 		initGitRepoForTest(t, root)
 		gitignorePath := filepath.Join(root, ".gitignore")
@@ -485,7 +482,7 @@ func TestManagedHookGitignoreIgnoresOnlyManagedFiles(t *testing.T) {
 		}
 		got := readFileForTest(t, gitignorePath)
 		if strings.Contains(got, ".githooks/ctxpm-auto-install") {
-			t.Fatalf(".gitignore should not append per-file rules when .githooks/ is already present:\n%s", got)
+			t.Fatalf(".gitignore should not append per-file rules:\n%s", got)
 		}
 	})
 }
@@ -507,19 +504,28 @@ func TestGitHookPassesCtxpmGitHookEnv(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(fakeCLI), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nprintf '%s|%s' \"$CTXPM_GIT_HOOK\" \"$*\" > \"" + markerFile + "\"\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"__hook-install\" ]; then\n  printf '%s|%s' \"$CTXPM_GIT_HOOK\" \"$*\" > \"" + markerFile + "\"\nfi\n"
 	if err := os.WriteFile(fakeCLI, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(filepath.Join(root, ".githooks", "post-rewrite"), "rebase")
+	cmd := exec.Command(filepath.Join(root, ".git", "hooks", "post-rewrite"), "rebase")
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("post-rewrite hook failed: %v\n%s", err, out)
 	}
-	got := readFileForTest(t, markerFile)
-	if got != "1|install" {
-		t.Fatalf("hook invocation recorded %q, want 1|install", got)
+	deadline := time.Now().Add(5 * time.Second)
+	var got string
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(markerFile)
+		if err == nil && len(data) > 0 {
+			got = string(data)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got != "1|__hook-install --hook post-rewrite" {
+		t.Fatalf("hook invocation recorded %q, want 1|__hook-install --hook post-rewrite", got)
 	}
 }
 
