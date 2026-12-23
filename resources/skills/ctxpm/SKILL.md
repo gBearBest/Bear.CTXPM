@@ -113,6 +113,7 @@ When the companion CLI is available, prefer it for routine lifecycle operations:
 - `ctxpm init`
 - `ctxpm install`
 - `ctxpm doctor`
+- `ctxpm hooks status` / `ctxpm hooks diff` / `ctxpm hooks apply` / `ctxpm hooks discard`
 - `ctxpm detect --agent <current-agent>`
 - `ctxpm migrate`
 - `ctxpm add`
@@ -137,7 +138,7 @@ Use `ctxpm update ctxpm` to upgrade the complete ctxpm release unit explicitly; 
 
 ## Conversational Maintenance Workflow
 
-At a session start, identify the current agent profile (e.g. `claude-code`, `kiro`, `codex`, `gemini-cli`) and run `ctxpm detect --agent <current-agent>`. For an already-enrolled agent, `detect` silently and automatically creates missing compatibility symlinks whose `.ctxpm/` targets already exist locally whenever doing so does not affect version-controlled files (i.e. gitignored in a Git repository, or outside Git). If the result status is `agent_not_enrolled`, prompt the user: "ctxpm is not configured for this agent (`<agent>`). Run `ctxpm init --agent <agent>` to enroll it?" Wait for confirmation, then run the suggested command. If the result status is `install_required`, the agent is already enrolled but local dependencies or non-ignored compatibility links are out of sync; run `ctxpm install` silently when no files in version control would be modified, and ask the user first if it would modify version-controlled files (such as `.gitignore`, `ctxpm.yaml`, or managed entrypoints).
+At a session start, identify the current agent profile (e.g. `claude-code`, `kiro`, `codex`, `gemini-cli`) and run `ctxpm detect --agent <current-agent>`. For an already-enrolled agent, `detect` silently and automatically creates missing compatibility symlinks whose `.ctxpm/` targets already exist locally whenever doing so does not affect version-controlled files (i.e. gitignored in a Git repository, or outside Git). If the result status is `agent_not_enrolled`, prompt the user: "ctxpm is not configured for this agent (`<agent>`). Run `ctxpm init --agent <agent>` to enroll it?" Wait for confirmation, then run the suggested command. If the result status is `install_required`, the agent is already enrolled but local dependencies or non-ignored compatibility links are out of sync; run `ctxpm install` silently when no files in version control would be modified, and ask the user first if it would modify version-controlled files (such as `.gitignore`, `ctxpm.yaml`, or managed entrypoints). If `detect` reports pending workspace file changes restored by a background Git hook (`hook_install.pending_changes`), list the pending files (optionally inspect `ctxpm hooks diff`) and ask the user whether to apply all of them (`ctxpm hooks apply --yes`), apply specific files (`ctxpm hooks apply --yes --file <path>`), discard them (`ctxpm hooks discard`), or leave them for later.
 
 Perform routine read-only `ctxpm` checks without narrating them. At a session boundary, if `update_policy` says dependency checks are enabled and due, run the bundled CLI's `check-updates` command first. If updates are available, tell the user and wait for explicit confirmation before running `ctxpm update` or `ctxpm update --all` with the bundled CLI. Use the CLI for the actual resource rewrite and reinstall step; do not hand-edit resource files when the CLI can perform the update.
 

@@ -12,21 +12,42 @@ import (
 )
 
 const (
-	hooksPath                = ".githooks"
-	hookMarker               = "# ctxpm-managed-git-hook"
-	hookInstallLogRelPath    = ".ctxpm/state/hook-install.log"
-	hookInstallStatusRelPath = ".ctxpm/state/hook-install-status.json"
+	hooksPath                  = ".githooks"
+	hookMarker                 = "# ctxpm-managed-git-hook"
+	hookInstallLogRelPath      = ".ctxpm/state/hook-install.log"
+	hookInstallStatusRelPath   = ".ctxpm/state/hook-install-status.json"
+	hookInstallLockRelPath     = ".ctxpm/state/hook-install.lock"
+	hookInstallRerunRelPath    = ".ctxpm/state/hook-install.rerun"
+	hookPendingDirRelPath      = ".ctxpm/state/hook-pending"
+	hookPendingManifestRelPath = ".ctxpm/state/hook-pending/manifest.json"
 )
 
+type HookPendingFile struct {
+	Path              string `json:"path"`
+	Action            string `json:"action"`
+	IsSymlink         bool   `json:"is_symlink,omitempty"`
+	SymlinkTarget     string `json:"symlink_target,omitempty"`
+	Mode              uint32 `json:"mode,omitempty"`
+	PayloadPath       string `json:"payload_path,omitempty"`
+	BaseExists        bool   `json:"base_exists,omitempty"`
+	BaseIsSymlink     bool   `json:"base_is_symlink,omitempty"`
+	BaseSymlinkTarget string `json:"base_symlink_target,omitempty"`
+	BaseSHA256        string `json:"base_sha256,omitempty"`
+}
+
 type HookInstallStatus struct {
-	Status     string `json:"status"`
-	Hook       string `json:"hook,omitempty"`
-	PID        int    `json:"pid,omitempty"`
-	StartedAt  string `json:"started_at,omitempty"`
-	FinishedAt string `json:"finished_at,omitempty"`
-	ExitCode   *int   `json:"exit_code,omitempty"`
-	LogPath    string `json:"log_path,omitempty"`
-	Summary    string `json:"summary,omitempty"`
+	Status         string            `json:"status"`
+	Hook           string            `json:"hook,omitempty"`
+	PID            int               `json:"pid,omitempty"`
+	StartedAt      string            `json:"started_at,omitempty"`
+	FinishedAt     string            `json:"finished_at,omitempty"`
+	ExitCode       *int              `json:"exit_code,omitempty"`
+	LogPath        string            `json:"log_path,omitempty"`
+	Summary        string            `json:"summary,omitempty"`
+	RestoredFiles  []string          `json:"restored_files,omitempty"`
+	PendingChanges []HookPendingFile `json:"pending_changes,omitempty"`
+	ApplyCommand   string            `json:"apply_command,omitempty"`
+	DiscardCommand string            `json:"discard_command,omitempty"`
 }
 
 type HooksResult struct {
@@ -156,6 +177,11 @@ func readHookInstallStatus(root string) *HookInstallStatus {
 	if status.Status == "failed" || status.Status == "interrupted" {
 		status.Summary = readHookInstallLogSummary(root, status.LogPath)
 	}
+	if pending := readHookPendingFiles(root); len(pending) > 0 {
+		status.PendingChanges = pending
+		status.ApplyCommand = "ctxpm hooks apply"
+		status.DiscardCommand = "ctxpm hooks discard"
+	}
 	return &status
 }
 
@@ -164,8 +190,9 @@ func clearFailedHookInstallStatus(root string) {
 	if status == nil {
 		return
 	}
-	if status.Status == "failed" || status.Status == "interrupted" {
+	if status.Status == "failed" || status.Status == "interrupted" || len(status.RestoredFiles) > 0 || len(status.PendingChanges) > 0 {
 		_ = os.Remove(hookInstallStatusPath(root))
+		_ = os.RemoveAll(hookPendingDirPath(root))
 	}
 }
 
@@ -221,8 +248,18 @@ func formatHookInstallDetail(status *HookInstallStatus) string {
 		}
 		return fmt.Sprintf("interrupted (log: %s)", logPath)
 	default:
+		if len(status.RestoredFiles) > 0 {
+			return fmt.Sprintf("%s (restored %s; log: %s)", status.Status, formatRestoredFileList(status.RestoredFiles), logPath)
+		}
 		return fmt.Sprintf("%s (log: %s)", status.Status, logPath)
 	}
+}
+
+func formatRestoredFileList(files []string) string {
+	if len(files) <= 4 {
+		return strings.Join(files, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more", strings.Join(files[:4], ", "), len(files)-4)
 }
 
 func formatHookInstallWarning(status *HookInstallStatus) string {
@@ -232,6 +269,10 @@ func formatHookInstallWarning(status *HookInstallStatus) string {
 	logPath := status.LogPath
 	if logPath == "" {
 		logPath = hookInstallLogRelPath
+	}
+	restoredNote := ""
+	if len(status.RestoredFiles) > 0 {
+		restoredNote = fmt.Sprintf("; restored non-gitignored workspace files (%s) to keep git clean", formatRestoredFileList(status.RestoredFiles))
 	}
 	switch status.Status {
 	case "running":
@@ -244,14 +285,45 @@ func formatHookInstallWarning(status *HookInstallStatus) string {
 		if status.Summary != "" {
 			detail = fmt.Sprintf("%s: %s", detail, status.Summary)
 		}
-		return fmt.Sprintf("%s; inspect %s or run `ctxpm install`", detail, logPath)
+		return fmt.Sprintf("%s%s; inspect %s or run `ctxpm install`", detail, restoredNote, logPath)
 	case "interrupted":
 		detail := "last background git hook install was interrupted before finishing"
 		if status.Summary != "" {
 			detail = fmt.Sprintf("%s: %s", detail, status.Summary)
 		}
-		return fmt.Sprintf("%s; inspect %s or run `ctxpm install`", detail, logPath)
+		return fmt.Sprintf("%s%s; inspect %s or run `ctxpm install`", detail, restoredNote, logPath)
 	default:
+		if len(status.RestoredFiles) > 0 {
+			return fmt.Sprintf("last background git hook install restored non-gitignored workspace files (%s) to keep git clean; inspect %s, run `ctxpm hooks apply` to confirm and apply them, or `ctxpm hooks discard` to dismiss", formatRestoredFileList(status.RestoredFiles), logPath)
+		}
+		return ""
+	}
+}
+
+func formatHookInstallNotice(status *HookInstallStatus) string {
+	if status == nil {
+		return ""
+	}
+	logPath := status.LogPath
+	if logPath == "" {
+		logPath = hookInstallLogRelPath
+	}
+	switch status.Status {
+	case "failed":
+		detail := "ctxpm: previous background install failed"
+		if status.ExitCode != nil {
+			detail = fmt.Sprintf("%s (exit %d)", detail, *status.ExitCode)
+		}
+		if len(status.RestoredFiles) > 0 {
+			detail = fmt.Sprintf("%s and restored non-gitignored files (%s)", detail, formatRestoredFileList(status.RestoredFiles))
+		}
+		return fmt.Sprintf("%s; see %s or run `ctxpm install`", detail, logPath)
+	case "interrupted":
+		return fmt.Sprintf("ctxpm: previous background install was interrupted; see %s or run `ctxpm install`", logPath)
+	default:
+		if len(status.RestoredFiles) > 0 {
+			return fmt.Sprintf("ctxpm: previous background install restored non-gitignored files (%s) to keep workspace clean; run `ctxpm hooks apply` to confirm, `ctxpm hooks discard` to dismiss, or inspect %s", formatRestoredFileList(status.RestoredFiles), logPath)
+		}
 		return ""
 	}
 }
@@ -294,30 +366,15 @@ func managedHookFiles() map[string]string {
 		"fi",
 		"state_dir=\"$repo_root/.ctxpm/state\"",
 		"log_rel=\"" + hookInstallLogRelPath + "\"",
-		"log_file=\"$repo_root/$log_rel\"",
-		"status_file=\"$repo_root/" + hookInstallStatusRelPath + "\"",
 		"mkdir -p \"$state_dir\" || exit 0",
+		"GIT_TERMINAL_PROMPT=0 \"$ctxpm_cli\" __hook-notice </dev/null >/dev/null",
 		"printf '%s\\n' \"ctxpm: syncing dependencies in background (log: $log_rel)\" >&2",
 		"sh -c '",
 		"  trap \"\" HUP",
 		"  ctxpm_cli=$1",
 		"  hook_name=$2",
-		"  log_rel=$3",
-		"  status_file=$4",
-		"  pid=$$",
-		"  started_at=$(date -u +\"%Y-%m-%dT%H:%M:%SZ\")",
-		"  tmp_file=\"${status_file}.tmp.${pid}\"",
-		"  printf \"{\\n  \\\"status\\\": \\\"running\\\",\\n  \\\"hook\\\": \\\"%s\\\",\\n  \\\"pid\\\": %s,\\n  \\\"started_at\\\": \\\"%s\\\",\\n  \\\"log_path\\\": \\\"%s\\\"\\n}\\n\" \"$hook_name\" \"$pid\" \"$started_at\" \"$log_rel\" >\"$tmp_file\" && mv \"$tmp_file\" \"$status_file\"",
-		"  CTXPM_GIT_HOOK=1 GIT_TERMINAL_PROMPT=0 \"$ctxpm_cli\" install",
-		"  rc=$?",
-		"  finished_at=$(date -u +\"%Y-%m-%dT%H:%M:%SZ\")",
-		"  if [ \"$rc\" -eq 0 ]; then",
-		"    final_status=\"succeeded\"",
-		"  else",
-		"    final_status=\"failed\"",
-		"  fi",
-		"  printf \"{\\n  \\\"status\\\": \\\"%s\\\",\\n  \\\"hook\\\": \\\"%s\\\",\\n  \\\"pid\\\": %s,\\n  \\\"started_at\\\": \\\"%s\\\",\\n  \\\"finished_at\\\": \\\"%s\\\",\\n  \\\"exit_code\\\": %s,\\n  \\\"log_path\\\": \\\"%s\\\"\\n}\\n\" \"$final_status\" \"$hook_name\" \"$pid\" \"$started_at\" \"$finished_at\" \"$rc\" \"$log_rel\" >\"$tmp_file\" && mv \"$tmp_file\" \"$status_file\"",
-		"' _ \"$ctxpm_cli\" \"$hook_name\" \"$log_rel\" \"$status_file\" </dev/null >\"$log_file\" 2>&1 &",
+		"  CTXPM_GIT_HOOK=1 GIT_TERMINAL_PROMPT=0 \"$ctxpm_cli\" __hook-install --hook \"$hook_name\"",
+		"' _ \"$ctxpm_cli\" \"$hook_name\" </dev/null >/dev/null 2>&1 &",
 		"exit 0",
 		"",
 	}, "\n")

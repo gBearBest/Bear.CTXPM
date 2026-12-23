@@ -1577,6 +1577,43 @@ func waitForHookInstallRunning(t *testing.T, root string) *HookInstallStatus {
 	return nil
 }
 
+func writeMockHookCLI(t *testing.T, root, installBody, noticeBody string) {
+	t.Helper()
+	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
+	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if noticeBody == "" {
+		noticeBody = "exit 0"
+	}
+	script := "#!/bin/sh\n" +
+		"cmd=$1\n" +
+		"shift\n" +
+		"case \"$cmd\" in\n" +
+		"  __hook-notice)\n" +
+		noticeBody + "\n" +
+		"    exit 0\n" +
+		"    ;;\n" +
+		"  __hook-install)\n" +
+		"    hook_name=hook\n" +
+		"    if [ \"$1\" = \"--hook\" ]; then hook_name=$2; fi\n" +
+		"    mkdir -p .ctxpm/state\n" +
+		"    printf '{\"status\":\"running\",\"hook\":\"%s\",\"pid\":%s,\"log_path\":\".ctxpm/state/hook-install.log\"}\\n' \"$hook_name\" \"$$\" > .ctxpm/state/hook-install-status.json\n" +
+		"    (\n" +
+		installBody + "\n" +
+		"    ) > .ctxpm/state/hook-install.log 2>&1\n" +
+		"    rc=$?\n" +
+		"    st=succeeded\n" +
+		"    if [ \"$rc\" -ne 0 ]; then st=failed; fi\n" +
+		"    printf '{\"status\":\"%s\",\"hook\":\"%s\",\"pid\":%s,\"exit_code\":%s,\"log_path\":\".ctxpm/state/hook-install.log\"}\\n' \"$st\" \"$hook_name\" \"$$\" \"$rc\" > .ctxpm/state/hook-install-status.json\n" +
+		"    exit $rc\n" +
+		"    ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}
+
 func TestEnabledPostCheckoutRunsProjectCLI(t *testing.T) {
 	root := t.TempDir()
 	initGitRepoForTest(t, root)
@@ -1586,13 +1623,7 @@ func TestEnabledPostCheckoutRunsProjectCLI(t *testing.T) {
 		Dependencies: []manifest.Resource{},
 		Packages:     []manifest.Resource{},
 	})
-	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
-	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(cliPath, []byte("#!/bin/sh\nprintf '%s' \"$1\" > hook-ran\n"), 0o755); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
+	writeMockHookCLI(t, root, "printf '%s' \"$hook_name\" > hook-ran", "")
 	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml"); err != nil {
 		t.Fatalf("git add: %v", err)
 	}
@@ -1620,8 +1651,8 @@ func TestEnabledPostCheckoutRunsProjectCLI(t *testing.T) {
 	if status.Status != "succeeded" || status.Hook != "post-checkout" || status.ExitCode == nil || *status.ExitCode != 0 {
 		t.Fatalf("hook install status = %+v, want succeeded post-checkout exit 0", status)
 	}
-	if got := readFileForTest(t, filepath.Join(root, "hook-ran")); got != "install" {
-		t.Fatalf("hook command = %q, want install", got)
+	if got := readFileForTest(t, filepath.Join(root, "hook-ran")); got != "post-checkout" {
+		t.Fatalf("hook name = %q, want post-checkout", got)
 	}
 }
 
@@ -1637,13 +1668,7 @@ func TestPostCheckoutSkipsFileCheckout(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("v1\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
-	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(cliPath, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> hook-ran\n"), 0o755); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
+	writeMockHookCLI(t, root, "printf '%s\\n' \"$hook_name\" >> hook-ran", "")
 	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml", "note.txt"); err != nil {
 		t.Fatalf("git add: %v", err)
 	}
@@ -1710,28 +1735,25 @@ func TestRebaseHookRunsOnceAndStreamsProgress(t *testing.T) {
 		t.Fatalf("git checkout feature: %v", err)
 	}
 
-	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
-	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	script := "#!/bin/sh\n" +
-		"printf 'installing sample...\\n' >&2\n" +
-		"printf '%s|%s|%s\\n' \"$1\" \"$GIT_TERMINAL_PROMPT\" \"$GIT_DIR\" >> hook-runs\n"
-	if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
+	writeMockHookCLI(t, root,
+		"printf 'installing sample...\\n' >&2\nprintf '%s|%s|%s\\n' \"$hook_name\" \"$GIT_TERMINAL_PROMPT\" \"$GIT_DIR\" >> hook-runs",
+		"if [ -f .prev-notice ]; then printf 'ctxpm: previous notice\\n' >&2; fi",
+	)
 	if _, err := New(root).EnableHooks(context.Background()); err != nil {
 		t.Fatalf("EnableHooks() error = %v", err)
 	}
 
 	// Non-fast-forward rebase: post-checkout must skip while rebase is in progress,
 	// and post-rewrite must launch ctxpm install once in the background and write log/status.
+	if err := os.WriteFile(filepath.Join(root, ".prev-notice"), []byte("1\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(.prev-notice) error = %v", err)
+	}
 	out, err := runGit(context.Background(), "-C", root, "rebase", "-")
 	if err != nil {
 		t.Fatalf("git rebase: %v", err)
 	}
-	if !strings.Contains(out, "ctxpm: syncing dependencies in background (log: .ctxpm/state/hook-install.log)") {
-		t.Fatalf("rebase output missing background notice: %q", out)
+	if !strings.Contains(out, "ctxpm: previous notice") || !strings.Contains(out, "ctxpm: syncing dependencies in background (log: .ctxpm/state/hook-install.log)") {
+		t.Fatalf("rebase output missing previous notice or background notice: %q", out)
 	}
 	status := waitForHookInstallDone(t, root)
 	if status.Status != "succeeded" || status.Hook != "post-rewrite" || status.ExitCode == nil || *status.ExitCode != 0 {
@@ -1742,8 +1764,8 @@ func TestRebaseHookRunsOnceAndStreamsProgress(t *testing.T) {
 		t.Fatalf("hook install log missing streamed progress: %q", logOut)
 	}
 	runs := strings.Split(strings.TrimSpace(readFileForTest(t, filepath.Join(root, "hook-runs"))), "\n")
-	if len(runs) != 1 || runs[0] != "install|0|" {
-		t.Fatalf("non-ff rebase hook runs = %v, want [install|0|]", runs)
+	if len(runs) != 1 || runs[0] != "post-rewrite|0|" {
+		t.Fatalf("non-ff rebase hook runs = %v, want [post-rewrite|0|]", runs)
 	}
 
 	// Fast-forward rebase: post-rewrite does not fire, so post-checkout must run once.
@@ -1775,8 +1797,8 @@ func TestRebaseHookRunsOnceAndStreamsProgress(t *testing.T) {
 		t.Fatalf("ff rebase hook status = %+v, want succeeded post-checkout exit 0", status)
 	}
 	runs = strings.Split(strings.TrimSpace(readFileForTest(t, filepath.Join(root, "hook-runs"))), "\n")
-	if len(runs) != 1 || runs[0] != "install|0|" {
-		t.Fatalf("ff rebase hook runs = %v, want [install|0|]", runs)
+	if len(runs) != 1 || runs[0] != "post-checkout|0|" {
+		t.Fatalf("ff rebase hook runs = %v, want [post-checkout|0|]", runs)
 	}
 }
 
@@ -1815,20 +1837,10 @@ func TestDetachedRebaseHookFinishesRebaseBeforeInstallCompletes(t *testing.T) {
 	}
 
 	releaseFile := filepath.Join(root, ".release-hook")
-	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
-	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	script := "#!/bin/sh\n" +
-		"i=0\n" +
-		"while [ ! -f .release-hook ] && [ \"$i\" -lt 200 ]; do\n" +
-		"  sleep 0.02\n" +
-		"  i=$((i + 1))\n" +
-		"done\n" +
-		"printf 'done\\n' >&2\n"
-	if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
+	writeMockHookCLI(t, root,
+		"i=0\nwhile [ ! -f .release-hook ] && [ \"$i\" -lt 200 ]; do sleep 0.02; i=$((i + 1)); done\nprintf 'done\\n' >&2",
+		"",
+	)
 	if _, err := New(root).EnableHooks(context.Background()); err != nil {
 		t.Fatalf("EnableHooks() error = %v", err)
 	}
@@ -1893,14 +1905,7 @@ func TestDetachedHookFailureSurfacedAndClearedByInstall(t *testing.T) {
 		t.Fatalf("git commit: %v", err)
 	}
 
-	cliPath := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
-	if err := os.MkdirAll(filepath.Dir(cliPath), 0o755); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	failScript := "#!/bin/sh\nprintf 'install resource tree \"ui-ux-pro-max\": exit status 128\\n' >&2\nexit 1\n"
-	if err := os.WriteFile(cliPath, []byte(failScript), 0o755); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
+	writeMockHookCLI(t, root, "printf 'install resource tree \"ui-ux-pro-max\": exit status 128\\n' >&2\nexit 1", "")
 	if _, err := runGit(context.Background(), "-C", root, "checkout", "-b", "other"); err != nil {
 		t.Fatalf("git checkout -b other: %v", err)
 	}
@@ -1947,6 +1952,341 @@ func TestDetachedHookFailureSurfacedAndClearedByInstall(t *testing.T) {
 	}
 	if !doctorRes.OK {
 		t.Fatalf("Doctor() after install = %+v, want OK", doctorRes)
+	}
+}
+
+func TestRunHookInstallRestoresNonGitignoredWorkspaceFilesAndPreservesUserEdits(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	pkgDir := filepath.Join(root, ".ctxpm", "packages", "skills", "demo")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(pkg) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "SKILL.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(SKILL.md) error = %v", err)
+	}
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Agents:       []string{"generic", "claude-code"},
+		Dependencies: []manifest.Resource{},
+		Packages: []manifest.Resource{
+			{
+				Name:   "demo",
+				Type:   "skill",
+				Layout: "dir",
+				Path:   ".ctxpm/packages/skills/demo",
+				Entry:  "SKILL.md",
+			},
+		},
+	})
+	// Outdated .gitignore (only ignores .ctxpm/dependencies/, .ctxpm/state/, .ctxpm/cache/, .githooks/
+	// and does NOT ignore .agents/skills/demo or .claude/skills/demo yet), plus outdated .ctxpm/AGENTS.md.
+	origGitignore := ".ctxpm/dependencies/\n.ctxpm/state/\n.ctxpm/cache/\n.githooks/\n"
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(origGitignore), 0o644); err != nil {
+		t.Fatalf("WriteFile(.gitignore) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".ctxpm", "AGENTS.md"), []byte("# custom header\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(.ctxpm/AGENTS.md) error = %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatalf("MkdirAll(src) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "app.go"), []byte("package app\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(src/app.go) error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml", ".gitignore", ".ctxpm/AGENTS.md", ".ctxpm/packages/skills/demo/SKILL.md", "src/app.go"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+
+	// Simulate user's own uncommitted edit and untracked file before the hook runs.
+	if err := os.WriteFile(filepath.Join(root, "src", "app.go"), []byte("package app\n// user wip\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(src/app.go wip) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("my notes\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(notes.txt) error = %v", err)
+	}
+
+	app := New(root)
+	var logBuf bytes.Buffer
+	if err := app.RunHookInstall(context.Background(), HookInstallOptions{
+		Hook: "post-checkout",
+		Log:  &logBuf,
+	}); err != nil {
+		t.Fatalf("RunHookInstall() error = %v", err)
+	}
+
+	// Git workspace must only contain the user's pre-existing dirty/untracked files.
+	entries, err := gitPorcelainStatus(context.Background(), root)
+	if err != nil {
+		t.Fatalf("gitPorcelainStatus() error = %v", err)
+	}
+	if len(entries) != 2 || entries["src/app.go"] == "" || entries["notes.txt"] == "" {
+		t.Fatalf("git status after RunHookInstall = %v, want only src/app.go and notes.txt", entries)
+	}
+	if got := readFileForTest(t, filepath.Join(root, "src", "app.go")); got != "package app\n// user wip\n" {
+		t.Fatalf("user edit to src/app.go was not preserved: %q", got)
+	}
+	if got := readFileForTest(t, filepath.Join(root, ".gitignore")); got != origGitignore {
+		t.Fatalf(".gitignore was not restored:\ngot:\n%s\nwant:\n%s", got, origGitignore)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "AGENTS.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("newly-created non-gitignored AGENTS.md should be removed, err=%v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".agents", "skills", "demo")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("newly-created non-gitignored .agents/skills/demo should be removed, err=%v", err)
+	}
+
+	// Log and status file must record the restored files.
+	if !strings.Contains(logBuf.String(), "restored non-gitignored workspace files") || !strings.Contains(logBuf.String(), ".gitignore") {
+		t.Fatalf("hook log missing restored files notice:\n%s", logBuf.String())
+	}
+	status := readHookInstallStatus(root)
+	if status == nil || status.Status != "succeeded" || len(status.RestoredFiles) == 0 {
+		t.Fatalf("hook status = %+v, want succeeded with restored_files", status)
+	}
+	restoredJoined := strings.Join(status.RestoredFiles, ",")
+	for _, want := range []string{".gitignore", ".ctxpm/AGENTS.md", "AGENTS.md", "CLAUDE.md", ".agents/skills/demo", ".claude/skills/demo"} {
+		if !strings.Contains(restoredJoined, want) {
+			t.Fatalf("RestoredFiles = %v, want %q included", status.RestoredFiles, want)
+		}
+	}
+
+	// Next agent conversation (Detect) and pre-hook notice (HookNotice) must both inform the user.
+	detectRes, err := app.Detect(DetectOptions{})
+	if err != nil {
+		t.Fatalf("Detect() error = %v", err)
+	}
+	if detectRes.HookInstall == nil || len(detectRes.Warnings) == 0 || !strings.Contains(detectRes.Text(), "restored non-gitignored workspace files") {
+		t.Fatalf("Detect() should warn about restored files, got %+v\n%s", detectRes, detectRes.Text())
+	}
+	if len(detectRes.HookInstall.PendingChanges) == 0 || detectRes.HookInstall.ApplyCommand != "ctxpm hooks apply" || detectRes.HookInstall.DiscardCommand != "ctxpm hooks discard" {
+		t.Fatalf("Detect().HookInstall missing pending change metadata: %+v", detectRes.HookInstall)
+	}
+	notice := app.HookNotice()
+	if !strings.Contains(notice, "restored non-gitignored files") || !strings.Contains(notice, "ctxpm hooks apply") {
+		t.Fatalf("HookNotice() = %q, want restored files notice with apply hint", notice)
+	}
+
+	// Partial apply places only the selected file back into the workspace and leaves the rest pending.
+	partialRes, err := app.ApplyHookPendingChanges(context.Background(), HookApplyOptions{Files: []string{"AGENTS.md"}})
+	if err != nil {
+		t.Fatalf("ApplyHookPendingChanges(AGENTS.md) error = %v", err)
+	}
+	if partialRes.Status != "applied" || len(partialRes.Applied) != 1 || partialRes.Applied[0].Path != "AGENTS.md" || len(partialRes.Remaining) == 0 {
+		t.Fatalf("partial apply result = %+v", partialRes)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Fatalf("AGENTS.md should exist after partial apply, err=%v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "CLAUDE.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CLAUDE.md should still be absent after partial apply, err=%v", err)
+	}
+
+	// Full apply places all remaining files back into the workspace and clears pending state.
+	fullRes, err := app.ApplyHookPendingChanges(context.Background(), HookApplyOptions{})
+	if err != nil {
+		t.Fatalf("ApplyHookPendingChanges(all) error = %v", err)
+	}
+	if fullRes.Status != "applied" || len(fullRes.Remaining) != 0 {
+		t.Fatalf("full apply result = %+v", fullRes)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "CLAUDE.md")); err != nil {
+		t.Fatalf("CLAUDE.md should exist after full apply, err=%v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".agents", "skills", "demo")); err != nil {
+		t.Fatalf(".agents/skills/demo should exist after full apply, err=%v", err)
+	}
+	if got := readHookInstallStatus(root); got != nil {
+		t.Fatalf("hook status after full apply = %+v, want nil", got)
+	}
+	if notice := app.HookNotice(); notice != "" {
+		t.Fatalf("HookNotice() after full apply = %q, want empty", notice)
+	}
+}
+
+func TestDiscardHookPendingChangesClearsNoticeWithoutTouchingWorkspace(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Agents:       []string{"generic"},
+		Dependencies: []manifest.Resource{},
+		Packages:     []manifest.Resource{},
+	})
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+
+	app := New(root)
+	if err := app.RunHookInstall(context.Background(), HookInstallOptions{Hook: "post-checkout"}); err != nil {
+		t.Fatalf("RunHookInstall() error = %v", err)
+	}
+	pending, err := app.HookPendingChanges()
+	if err != nil || len(pending) == 0 {
+		t.Fatalf("HookPendingChanges() = %+v, err=%v, want non-empty", pending, err)
+	}
+
+	discardRes, err := app.DiscardHookPendingChanges(context.Background())
+	if err != nil {
+		t.Fatalf("DiscardHookPendingChanges() error = %v", err)
+	}
+	if discardRes.Status != "discarded" || len(discardRes.Discarded) != len(pending) {
+		t.Fatalf("discard result = %+v, want %d discarded", discardRes, len(pending))
+	}
+	if _, err := os.Lstat(filepath.Join(root, "AGENTS.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("AGENTS.md should remain absent after discard, err=%v", err)
+	}
+	if got := readHookInstallStatus(root); got != nil {
+		t.Fatalf("hook status after discard = %+v, want nil", got)
+	}
+}
+
+func TestApplyHookPendingRejectsLocalEditsAndHeadMismatchUnlessForced(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Agents:       []string{"generic"},
+		Dependencies: []manifest.Resource{},
+		Packages:     []manifest.Resource{},
+	})
+	origGitignore := ".ctxpm/dependencies/\n.ctxpm/state/\n.ctxpm/cache/\n.githooks/\n"
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(origGitignore), 0o644); err != nil {
+		t.Fatalf("WriteFile(.gitignore) error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml", ".gitignore"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+
+	app := New(root)
+	if err := app.RunHookInstall(context.Background(), HookInstallOptions{Hook: "post-checkout"}); err != nil {
+		t.Fatalf("RunHookInstall() error = %v", err)
+	}
+
+	// 1. User manually edits AGENTS.md after hook restored it -> conflict must block apply.
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# user manual file\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(AGENTS.md) error = %v", err)
+	}
+	if _, err := app.ApplyHookPendingChanges(context.Background(), HookApplyOptions{Files: []string{"AGENTS.md"}}); err == nil || !strings.Contains(err.Error(), "conflict with local workspace edits") {
+		t.Fatalf("ApplyHookPendingChanges() err = %v, want local conflict error", err)
+	}
+	if got := readFileForTest(t, filepath.Join(root, "AGENTS.md")); got != "# user manual file\n" {
+		t.Fatalf("conflicting AGENTS.md should not have been overwritten, got %q", got)
+	}
+
+	// 2. User commits a new commit (changing HEAD) -> HEAD mismatch must block apply.
+	if err := os.WriteFile(filepath.Join(root, "other.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(other.txt) error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "other.txt"); err != nil {
+		t.Fatalf("git add other.txt: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "advance head"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	if _, err := app.ApplyHookPendingChanges(context.Background(), HookApplyOptions{Files: []string{".ctxpm/AGENTS.md"}}); err == nil || !strings.Contains(err.Error(), "HEAD is now") {
+		t.Fatalf("ApplyHookPendingChanges() after HEAD change err = %v, want HEAD mismatch error", err)
+	}
+
+	// 3. Explicit --force overrides both guards.
+	res, err := app.ApplyHookPendingChanges(context.Background(), HookApplyOptions{Files: []string{"AGENTS.md"}, Force: true})
+	if err != nil {
+		t.Fatalf("ApplyHookPendingChanges(Force: true) error = %v", err)
+	}
+	if res.Status != "applied" || len(res.Applied) != 1 {
+		t.Fatalf("forced apply result = %+v", res)
+	}
+}
+
+func TestRunHookInstallCoalescesConcurrentTriggers(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Agents:       []string{"generic"},
+		Dependencies: []manifest.Resource{},
+		Packages:     []manifest.Resource{},
+	})
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+
+	// Hold the hook-install lock to simulate an already-running background hook.
+	lockFile, acquired, err := tryAcquireHookInstallLock(root)
+	if err != nil || !acquired {
+		t.Fatalf("tryAcquireHookInstallLock() acquired=%v err=%v", acquired, err)
+	}
+	logPath := hookInstallLogPath(root)
+	if err := os.WriteFile(logPath, []byte("active-worker-log\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(log) error = %v", err)
+	}
+
+	app := New(root)
+	if err := app.RunHookInstall(context.Background(), HookInstallOptions{Hook: "post-rewrite", LogToFile: true}); err != nil {
+		t.Fatalf("RunHookInstall() while locked error = %v", err)
+	}
+	// Active log must not be truncated, and rerun marker must be recorded.
+	if got := readFileForTest(t, logPath); got != "active-worker-log\n" {
+		t.Fatalf("active log was clobbered: %q", got)
+	}
+	nextHook, rerun := consumeHookInstallRerun(root)
+	if !rerun || nextHook != "post-rewrite" {
+		t.Fatalf("consumeHookInstallRerun() = (%q, %v), want (post-rewrite, true)", nextHook, rerun)
+	}
+	_ = unlockCacheFile(lockFile)
+	_ = lockFile.Close()
+}
+
+func TestHookPendingDiffShowsFileAndSymlinkChanges(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	writeManifestForTest(t, root, &manifest.Manifest{
+		Version:      manifest.CurrentManifestVersion,
+		Project:      manifest.Project{Name: "sample"},
+		Agents:       []string{"generic"},
+		Dependencies: []manifest.Resource{},
+		Packages:     []manifest.Resource{},
+	})
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".ctxpm/dependencies/\n.ctxpm/state/\n.ctxpm/cache/\n.githooks/\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(.gitignore) error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "add", "ctxpm.yaml", ".gitignore"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+
+	app := New(root)
+	if err := app.RunHookInstall(context.Background(), HookInstallOptions{Hook: "post-checkout"}); err != nil {
+		t.Fatalf("RunHookInstall() error = %v", err)
+	}
+
+	diffText, err := app.HookPendingDiff(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("HookPendingDiff() error = %v", err)
+	}
+	if !strings.Contains(diffText, "+++ b/.ctxpm/AGENTS.md") {
+		t.Fatalf("HookPendingDiff() missing regular file diff:\n%s", diffText)
+	}
+	if !strings.Contains(diffText, "+symlink -> .ctxpm/AGENTS.md") {
+		t.Fatalf("HookPendingDiff() missing symlink diff:\n%s", diffText)
 	}
 }
 
