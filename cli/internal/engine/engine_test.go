@@ -1542,22 +1542,43 @@ func TestHooksDoNotMigrateLegacyGithooksDirWithCustomHook(t *testing.T) {
 	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(legacyDir, "pre-commit"), []byte("#!/bin/sh\necho custom\n"), 0o755); err != nil {
+	customHook := filepath.Join(legacyDir, "pre-commit")
+	if err := os.WriteFile(customHook, []byte("#!/bin/sh\necho custom\n"), 0o755); err != nil {
 		t.Fatalf("WriteFile(pre-commit) error = %v", err)
 	}
 	if _, err := runGit(context.Background(), "-C", root, "config", "--local", "core.hooksPath", legacyHooksPath); err != nil {
 		t.Fatalf("git config core.hooksPath: %v", err)
 	}
 
-	if _, err := New(root).EnableHooks(context.Background()); err == nil {
-		t.Fatal("EnableHooks() error = nil, want conflict when .githooks has custom hooks")
+	enabled, err := New(root).EnableHooks(context.Background())
+	if err != nil {
+		t.Fatalf("EnableHooks() error = %v", err)
+	}
+	if !enabled.Enabled || enabled.Path != legacyHooksPath || len(enabled.Hooks) != len(managedHookFiles()) {
+		t.Fatalf("enabled hooks = %+v, want enabled at %q", enabled, legacyHooksPath)
 	}
 	if configured, err := configuredHooksPath(context.Background(), root); err != nil || configured != legacyHooksPath {
 		t.Fatalf("core.hooksPath = %q (err=%v), want %q preserved", configured, err, legacyHooksPath)
 	}
+	if got := readFileForTest(t, customHook); got != "#!/bin/sh\necho custom\n" {
+		t.Fatalf("custom pre-commit hook was modified: %q", got)
+	}
+	for name := range managedHookFiles() {
+		info, err := os.Stat(filepath.Join(legacyDir, name))
+		if err != nil || info.Mode()&0o111 == 0 {
+			t.Fatalf("hook %s is not executable in %s: %v", name, legacyHooksPath, err)
+		}
+	}
+	exclude := readFileForTest(t, filepath.Join(root, ".git", "info", "exclude"))
+	for name := range managedHookFiles() {
+		wantRule := "/" + legacyHooksPath + "/" + name
+		if !strings.Contains(exclude, wantRule) {
+			t.Fatalf(".git/info/exclude missing rule %q:\n%s", wantRule, exclude)
+		}
+	}
 	status, err := New(root).enableHooksByDefault(context.Background())
-	if err != nil || status != "custom_hooks_path" {
-		t.Fatalf("enableHooksByDefault() = %q, %v; want custom_hooks_path, nil", status, err)
+	if err != nil || status != "enabled" {
+		t.Fatalf("enableHooksByDefault() = %q, %v; want enabled, nil", status, err)
 	}
 }
 
@@ -1606,8 +1627,12 @@ func TestHooksEnableDoesNotReplaceCustomHooksPath(t *testing.T) {
 	if _, err := runGit(context.Background(), "-C", root, "config", "--local", "core.hooksPath", ".custom-hooks"); err != nil {
 		t.Fatalf("git config: %v", err)
 	}
-	if _, err := New(root).EnableHooks(context.Background()); err == nil {
-		t.Fatal("EnableHooks() error = nil, want custom hooks path conflict")
+	enabled, err := New(root).EnableHooks(context.Background())
+	if err != nil {
+		t.Fatalf("EnableHooks() error = %v", err)
+	}
+	if !enabled.Enabled || enabled.Path != ".custom-hooks" || len(enabled.Hooks) != len(managedHookFiles()) {
+		t.Fatalf("enabled hooks = %+v, want enabled at .custom-hooks", enabled)
 	}
 	configured, err := configuredHooksPath(context.Background(), root)
 	if err != nil {
@@ -1615,6 +1640,38 @@ func TestHooksEnableDoesNotReplaceCustomHooksPath(t *testing.T) {
 	}
 	if configured != ".custom-hooks" {
 		t.Fatalf("core.hooksPath = %q, want .custom-hooks", configured)
+	}
+	exclude := readFileForTest(t, filepath.Join(root, ".git", "info", "exclude"))
+	for name := range managedHookFiles() {
+		wantRule := "/.custom-hooks/" + name
+		if !strings.Contains(exclude, wantRule) {
+			t.Fatalf(".git/info/exclude missing rule %q:\n%s", wantRule, exclude)
+		}
+	}
+}
+
+func TestHooksEnablePreservesConflictingCustomManagedHook(t *testing.T) {
+	root := t.TempDir()
+	initGitRepoForTest(t, root)
+	customDir := filepath.Join(root, ".custom-hooks")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	customPostCheckout := filepath.Join(customDir, "post-checkout")
+	if err := os.WriteFile(customPostCheckout, []byte("#!/bin/sh\necho custom post-checkout\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile(post-checkout) error = %v", err)
+	}
+	if _, err := runGit(context.Background(), "-C", root, "config", "--local", "core.hooksPath", ".custom-hooks"); err != nil {
+		t.Fatalf("git config: %v", err)
+	}
+	if _, err := New(root).EnableHooks(context.Background()); err == nil {
+		t.Fatal("EnableHooks() error = nil, want conflict for non-ctxpm post-checkout hook")
+	}
+	if got := readFileForTest(t, customPostCheckout); got != "#!/bin/sh\necho custom post-checkout\n" {
+		t.Fatalf("custom post-checkout hook was modified: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(customDir, "ctxpm-auto-install")); !os.IsNotExist(err) {
+		t.Fatalf("ctxpm-auto-install should not be partially written on conflict, stat err = %v", err)
 	}
 }
 
