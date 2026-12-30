@@ -1,6 +1,6 @@
 <svg width="1280" height="640" viewBox="0 0 1280 640" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
-  <title id="title">Bear.CTXPM 社交预览图</title>
-  <desc id="desc">Bear.CTXPM 的极简社交预览卡片，展示它是一套开源 AI 资源管理协议。</desc>
+  <title id="title">Bear. CTXPM 社交预览图</title>
+  <desc id="desc">Bear. CTXPM 的极简社交预览卡片，展示它是一套开源 AI 资源管理协议。</desc>
   <defs>
     <linearGradient id="bg" x1="96" y1="72" x2="1184" y2="568" gradientUnits="userSpaceOnUse">
       <stop stop-color="#FFF8F4"/>
@@ -29,7 +29,7 @@
   </g>
 
   <g transform="translate(640 248)" font-family="Inter, Arial, sans-serif" text-anchor="middle">
-    <text x="0" y="18" font-size="82" font-weight="800" fill="#1D232B">Bear.CTXPM</text>
+    <text x="0" y="18" font-size="82" font-weight="800" fill="#1D232B">Bear. CTXPM</text>
   </g>
 
   <g transform="translate(640 328)" font-family="'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', Arial, sans-serif" text-anchor="middle">

@@ -1,6 +1,6 @@
 <svg width="1280" height="640" viewBox="0 0 1280 640" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
-  <title id="title">Bear.CTXPM 소셜 프리뷰</title>
-  <desc id="desc">Bear.CTXPM을 위한 미니멀 소셜 프리뷰 카드. 오픈 소스 AI 리소스 관리 프로토콜을 나타냅니다.</desc>
+  <title id="title">Bear. CTXPM 소셜 프리뷰</title>
+  <desc id="desc">Bear. CTXPM을 위한 미니멀 소셜 프리뷰 카드. 오픈 소스 AI 리소스 관리 프로토콜을 나타냅니다.</desc>
   <defs>
     <linearGradient id="bg" x1="96" y1="72" x2="1184" y2="568" gradientUnits="userSpaceOnUse">
       <stop stop-color="#FFF8F4"/>
@@ -29,7 +29,7 @@
   </g>
 
   <g transform="translate(640 248)" font-family="Inter, Arial, sans-serif" text-anchor="middle">
-    <text x="0" y="18" font-size="82" font-weight="800" fill="#1D232B">Bear.CTXPM</text>
+    <text x="0" y="18" font-size="82" font-weight="800" fill="#1D232B">Bear. CTXPM</text>
   </g>
 
   <g transform="translate(640 328)" font-family="'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', Arial, sans-serif" text-anchor="middle">

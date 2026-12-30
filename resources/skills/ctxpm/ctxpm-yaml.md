@@ -1,6 +1,6 @@
 # ctxpm.yaml Format
 
-This document defines the `ctxpm.yaml` formats used by Bear.CTXPM projects.
+This document defines the `ctxpm.yaml` formats used by Bear. CTXPM (CTXPM) projects.
 The original sections describe schema 1.0. The schema 2.0 section below defines
 source groups and derived local paths; use the rules for the declared version.
 

@@ -1,10 +1,10 @@
-# Bear.CTXPM 项目介绍
+# Bear. CTXPM 项目介绍
 
-![Bear.CTXPM 社交预览图](assets/social-preview.zh-CN.svg)
+![Bear. CTXPM 社交预览图](assets/social-preview.zh-CN.svg)
 
 [`en` English](README.en.md) | [`ja` 日本語](README.ja.md) | [`ko` 한국어](README.ko.md) | [`zh-CN` 简体中文](README.zh-CN.md)
 
-Bear.CTXPM 是一个完全开源的 AI 资源管理协议。它用统一的 `dependency` / `package` 语义管理项目中的外部与内部 AI 资源，并通过文档约定、目录结构和 agent 根入口文档桥接机制，让 AI 可以直接在项目中理解、发现和使用这些资源。
+Bear. CTXPM（CTXPM）是一个完全开源的 AI 资源管理协议。它用统一的 `dependency` / `package` 语义管理项目中的外部与内部 AI 资源，并通过文档约定、目录结构和 agent 根入口文档桥接机制，让 AI 可以直接在项目中理解、发现和使用这些资源。
 
 ## 背景
 
@@ -13,17 +13,17 @@ Bear.CTXPM 是一个完全开源的 AI 资源管理协议。它用统一的 `dep
 - 外部共享资源：来自团队公共仓库、第三方仓库或私有 registry，希望像依赖一样被引用和复用，但不希望把原始内容提交到项目版本控制中。
 - 项目内资源：与当前业务、团队协作方式、代码结构强相关，需要像源码一样进入版本控制、参与 review，并随项目一起演进。
 
-Bear.CTXPM 的目标是提供一套 AI 可以直接理解和执行的统一约定，让项目不依赖特定 CLI 或特定 agent，也能持续管理这些 AI 资源。
+CTXPM 的目标是提供一套 AI 可以直接理解和执行的统一约定，让项目不依赖特定 CLI 或特定 agent，也能持续管理这些 AI 资源。
 
 ## 给 AI 的一句话安装指令
 
 ```text
-请按照 https://raw.githubusercontent.com/gBearBest/Bear.CTXPM/latest/INSTALL.md 文档中的说明，对本项目进行检测、安装、初始化与改造，使其成为用于管理 AI 依赖与 AI 资源的 Bear.CTXPM 协议结构。
+请按照 https://raw.githubusercontent.com/gBearBest/Bear.CTXPM/latest/INSTALL.md 文档中的说明，对本项目进行检测、安装、初始化与改造，使其成为用于管理 AI 依赖与 AI 资源的 CTXPM 协议结构。
 ```
 
 ## 核心目标
 
-Bear.CTXPM v0.1 首先是一套协议，而不是一个必须先安装的工具。它聚焦于：
+CTXPM v0.1 首先是一套协议，而不是一个必须先安装的工具。它聚焦于：
 
 - 用统一的 `dependency` / `package` 模型管理 AI 资源。
 - 在不改造原始资源格式的前提下接入常见 `skill`、`rule`、`spec`、`prompt`、`memory`、`mcp` 目录。
@@ -44,7 +44,7 @@ Bear.CTXPM v0.1 首先是一套协议，而不是一个必须先安装的工具�
 
 ### resource type
 
-资源类型描述内容形态。Bear.CTXPM v0.1 的标准资源类型包括：
+资源类型描述内容形态。CTXPM v0.1 的标准资源类型包括：
 
 - `skill`
 - `rule`
@@ -57,11 +57,11 @@ Bear.CTXPM v0.1 首先是一套协议，而不是一个必须先安装的工具�
 
 ### entrypoint
 
-`entrypoint` 指 agent 在扫描 `.ctxpm/...` 之前优先读取的根 Markdown 入口面。在共享入口模型下，`.ctxpm/AGENTS.md` 是 canonical 受管源文件，`AGENTS.md`、`CLAUDE.md`、`ANTIGRAVITY.md` 等根入口文件则作为 compatibility symlink 直接指向 `.ctxpm/AGENTS.md`。Bear.CTXPM 通过 `.ctxpm/AGENTS.md` 中的 `ctxpm` 受管区块提供统一的资源读取说明，并通过 `ctxpm.yaml` 声明当前项目启用了哪些 agent profile，以及哪些根入口文件名应解析到这份 canonical 源内容。
+`entrypoint` 指 agent 在扫描 `.ctxpm/...` 之前优先读取的根 Markdown 入口面。在共享入口模型下，`.ctxpm/AGENTS.md` 是 canonical 受管源文件，`AGENTS.md`、`CLAUDE.md`、`ANTIGRAVITY.md` 等根入口文件则作为 compatibility symlink 直接指向 `.ctxpm/AGENTS.md`。CTXPM 通过 `.ctxpm/AGENTS.md` 中的 `ctxpm` 受管区块提供统一的资源读取说明，并通过 `ctxpm.yaml` 声明当前项目启用了哪些 agent profile，以及哪些根入口文件名应解析到这份 canonical 源内容。
 
 ## 推荐目录结构
 
-Bear.CTXPM v0.1 推荐项目采用以下最小结构：
+CTXPM v0.1 推荐项目采用以下最小结构：
 
 ```text
 project/
@@ -97,7 +97,7 @@ project/
 
 ## 设计原则
 
-- 协议优先：Bear.CTXPM 首先是一套文档化协议，而不是命令集合。
+- 协议优先：CTXPM 首先是一套文档化协议，而不是命令集合。
 - 语义统一：对用户只暴露 `dependency` 和 `package` 两种包语义。
 - 工具无关：核心模型不绑定某个 agent 或某种实现方式。
 - 格式兼容优先：优先兼容已有 skill、rule、spec、prompt、memory、MCP 配置等原生组织方式。
@@ -108,7 +108,7 @@ project/
 
 ## AI 的标准工作流
 
-当 AI 接管一个 Bear.CTXPM 项目时，建议遵循以下流程：
+当 AI 接管一个 CTXPM 项目时，建议遵循以下流程：
 
 1. 先读取 `AGENTS.md`（或任一根入口 symlink）和 `ctxpm.yaml`，再根据 `ctxpm.yaml` 中声明的 agent profile 映射继续执行。
 2. 优先扫描 `.ctxpm/packages/`，再扫描 `.ctxpm/dependencies/`。
@@ -131,7 +131,7 @@ project/
 
 ## v0.1 非目标
 
-Bear.CTXPM v0.1 不要求：
+CTXPM v0.1 不要求：
 
 - 自建在线 registry。
 - agent 专用中间导出目录。
@@ -142,7 +142,7 @@ Bear.CTXPM v0.1 不要求：
 
 ## 适用场景
 
-Bear.CTXPM 适合希望长期维护 AI 资源的项目，尤其适用于：
+CTXPM 适合希望长期维护 AI 资源的项目，尤其适用于：
 
 - 团队希望复用公共 AI 规则、规范、prompt、记忆或 skill。
 - 项目内已经存在需要随代码一起演进的 AI 资源。

@@ -1,10 +1,10 @@
-# Bear.CTXPM プロジェクト紹介
+# Bear. CTXPM プロジェクト紹介
 
-![Bear.CTXPM ソーシャルプレビュー](assets/social-preview.ja.svg)
+![Bear. CTXPM ソーシャルプレビュー](assets/social-preview.ja.svg)
 
 [`en` English](README.en.md) | [`ja` 日本語](README.ja.md) | [`ko` 한국어](README.ko.md) | [`zh-CN` 简体中文](README.zh-CN.md)
 
-Bear.CTXPM は、AI リソースを管理するための完全なオープンソースプロトコルです。統一された `dependency` / `package` セマンティクスを使って、プロジェクト内の外部および内部 AI リソースを管理します。また、ドキュメント規約、ディレクトリ構造、agent のルートエントリーポイント文書をつなぐ仕組みにより、AI がプロジェクト内でこれらのリソースを直接理解、発見、利用できるようにします。
+Bear. CTXPM（CTXPM）は、AI リソースを管理するための完全なオープンソースプロトコルです。統一された `dependency` / `package` セマンティクスを使って、プロジェクト内の外部および内部 AI リソースを管理します。また、ドキュメント規約、ディレクトリ構造、agent のルートエントリーポイント文書をつなぐ仕組みにより、AI がプロジェクト内でこれらのリソースを直接理解、発見、利用できるようにします。
 
 ## 背景
 
@@ -13,17 +13,17 @@ AI coding agent、プロジェクトレベルの skill、rule、spec、prompt、
 - 外部共有リソース: チーム共通リポジトリ、サードパーティリポジトリ、またはプライベート registry から取得されるリソースです。依存関係のように参照、再利用したい一方で、元の内容をプロジェクトのバージョン管理へコミットしたくないものです。
 - プロジェクト内リソース: 現在の業務、チームの協業方法、コード構造と強く結び付いたリソースです。ソースコードと同じようにバージョン管理され、レビューされ、プロジェクトとともに進化する必要があります。
 
-Bear.CTXPM の目的は、AI が直接理解して実行できる統一された規約を提供することです。これにより、プロジェクトは特定の CLI や特定の agent に依存せず、AI リソースを継続的に管理できます。
+CTXPM の目的は、AI が直接理解して実行できる統一された規約を提供することです。これにより、プロジェクトは特定の CLI や特定の agent に依存せず、AI リソースを継続的に管理できます。
 
 ## AI 向け 1 文インストール指示
 
 ```text
-https://raw.githubusercontent.com/gBearBest/Bear.CTXPM/latest/INSTALL.md の説明に従って、このプロジェクトを検査、インストール、初期化、改造し、AI 依存関係と AI リソースを管理する Bear.CTXPM 準拠の構造にしてください。
+https://raw.githubusercontent.com/gBearBest/Bear.CTXPM/latest/INSTALL.md の説明に従って、このプロジェクトを検査、インストール、初期化、改造し、AI 依存関係と AI リソースを管理する CTXPM 準拠の構造にしてください。
 ```
 
 ## コア目標
 
-Bear.CTXPM v0.1 は、まずプロトコルであり、必ずインストールしなければならないツールではありません。主に次の点に焦点を当てます。
+CTXPM v0.1 は、まずプロトコルであり、必ずインストールしなければならないツールではありません。主に次の点に焦点を当てます。
 
 - 統一された `dependency` / `package` モデルで AI リソースを管理する。
 - 既存の形式を変換せずに、一般的な `skill`、`rule`、`spec`、`prompt`、`memory`、`mcp` ディレクトリを取り込む。
@@ -44,7 +44,7 @@ Bear.CTXPM v0.1 は、まずプロトコルであり、必ずインストール�
 
 ### resource type
 
-resource type は、コンテンツの形態を表します。Bear.CTXPM v0.1 の標準リソースタイプは次のとおりです。
+resource type は、コンテンツの形態を表します。CTXPM v0.1 の標準リソースタイプは次のとおりです。
 
 - `skill`
 - `rule`
@@ -57,11 +57,11 @@ resource type は、コンテンツの形態を表します。Bear.CTXPM v0.1 �
 
 ### entrypoint
 
-`entrypoint` は、agent が `.ctxpm/...` を読む前に最初に確認するルート Markdown エントリー面です。共有エントリーポイントモデルでは、`.ctxpm/AGENTS.md` が canonical managed source file であり、`AGENTS.md`、`CLAUDE.md`、`ANTIGRAVITY.md` などのルートファイル名は `.ctxpm/AGENTS.md` を直接指す compatibility symlink として扱います。Bear.CTXPM は `.ctxpm/AGENTS.md` 内の `ctxpm` 管理ブロックで共通のリソース読み取り手順を提供し、`ctxpm.yaml` で有効な agent profile と、その canonical source file へ解決すべき互換ルート名を宣言します。
+`entrypoint` は、agent が `.ctxpm/...` を読む前に最初に確認するルート Markdown エントリー面です。共有エントリーポイントモデルでは、`.ctxpm/AGENTS.md` が canonical managed source file であり、`AGENTS.md`、`CLAUDE.md`、`ANTIGRAVITY.md` などのルートファイル名は `.ctxpm/AGENTS.md` を直接指す compatibility symlink として扱います。CTXPM は `.ctxpm/AGENTS.md` 内の `ctxpm` 管理ブロックで共通のリソース読み取り手順を提供し、`ctxpm.yaml` で有効な agent profile と、その canonical source file へ解決すべき互換ルート名を宣言します。
 
 ## 推奨ディレクトリ構造
 
-Bear.CTXPM v0.1 では、次の最小構成を推奨します。
+CTXPM v0.1 では、次の最小構成を推奨します。
 
 ```text
 project/
@@ -97,7 +97,7 @@ project/
 
 ## 設計原則
 
-- プロトコル優先: Bear.CTXPM はまず文書化されたプロトコルであり、コマンド群ではありません。
+- プロトコル優先: CTXPM はまず文書化されたプロトコルであり、コマンド群ではありません。
 - セマンティクスの統一: ユーザーには `dependency` と `package` の 2 種類のパッケージセマンティクスだけを公開します。
 - ツール非依存: コアモデルは特定の agent や実装方式に依存しません。
 - 形式互換性優先: 既存の skill、rule、spec、prompt、memory、MCP 設定などのネイティブな整理方式との互換性を優先します。
@@ -108,7 +108,7 @@ project/
 
 ## AI の標準ワークフロー
 
-AI が Bear.CTXPM プロジェクトを引き継ぐときは、次の流れに従うことを推奨します。
+AI が CTXPM プロジェクトを引き継ぐときは、次の流れに従うことを推奨します。
 
 1. まず `AGENTS.md`（または任意のルートエントリーポイント symlink）と `ctxpm.yaml` を読み、その後 `ctxpm.yaml` に記録された agent profile の対応関係に従う。
 2. まず `.ctxpm/packages/` をスキャンし、その後 `.ctxpm/dependencies/` をスキャンする。
@@ -131,7 +131,7 @@ GitHub リソースの更新確認では、既存の GitHub CLI や Git 認証�
 
 ## v0.1 の非目標
 
-Bear.CTXPM v0.1 では、次のものは必須ではありません。
+CTXPM v0.1 では、次のものは必須ではありません。
 
 - 独自のオンライン registry。
 - agent 専用の中間エクスポートディレクトリ。
@@ -142,7 +142,7 @@ Bear.CTXPM v0.1 では、次のものは必須ではありません。
 
 ## 利用シーン
 
-Bear.CTXPM は、AI リソースを長期的に保守したいプロジェクトに適しています。特に次のような場合に有用です。
+CTXPM は、AI リソースを長期的に保守したいプロジェクトに適しています。特に次のような場合に有用です。
 
 - チームが共通の AI rule、spec、prompt、memory、skill を再利用したい。
 - プロジェクト内に、コードとともに進化させる必要がある AI リソースがすでに存在する。

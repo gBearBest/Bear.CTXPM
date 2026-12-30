@@ -1,10 +1,10 @@
-# Bear.CTXPM 프로젝트 소개
+# Bear. CTXPM 프로젝트 소개
 
-![Bear.CTXPM 소셜 프리뷰](assets/social-preview.ko.svg)
+![Bear. CTXPM 소셜 프리뷰](assets/social-preview.ko.svg)
 
 [`en` English](README.en.md) | [`ja` 日本語](README.ja.md) | [`ko` 한국어](README.ko.md) | [`zh-CN` 简体中文](README.zh-CN.md)
 
-Bear.CTXPM은 AI 리소스를 관리하기 위한 완전한 오픈 소스 프로토콜입니다. 통합된 `dependency` / `package` 의미 체계를 사용하여 프로젝트의 외부 및 내부 AI 리소스를 관리합니다. 또한 문서 규약, 디렉터리 구조, agent 루트 엔트리포인트 문서 연결 방식을 통해 AI가 프로젝트 안에서 이러한 리소스를 직접 이해하고, 발견하고, 사용할 수 있게 합니다.
+Bear. CTXPM(CTXPM)은 AI 리소스를 관리하기 위한 완전한 오픈 소스 프로토콜입니다. 통합된 `dependency` / `package` 의미 체계를 사용하여 프로젝트의 외부 및 내부 AI 리소스를 관리합니다. 또한 문서 규약, 디렉터리 구조, agent 루트 엔트리포인트 문서 연결 방식을 통해 AI가 프로젝트 안에서 이러한 리소스를 직접 이해하고, 발견하고, 사용할 수 있게 합니다.
 
 ## 배경
 
@@ -13,17 +13,17 @@ AI coding agent, 프로젝트 수준의 skill, rule, spec, prompt, memory, MCP �
 - 외부 공유 리소스: 팀 공용 저장소, 서드파티 저장소, 또는 private registry에서 가져오는 리소스입니다. 의존성처럼 참조하고 재사용하고 싶지만, 원본 내용을 프로젝트 버전 관리에 커밋하고 싶지는 않은 리소스입니다.
 - 프로젝트 내부 리소스: 현재 비즈니스, 팀 협업 방식, 코드 구조와 강하게 연결된 리소스입니다. 소스 코드처럼 버전 관리에 포함되고, 리뷰를 거치며, 프로젝트와 함께 발전해야 합니다.
 
-Bear.CTXPM의 목표는 AI가 직접 이해하고 실행할 수 있는 통합 규약을 제공하는 것입니다. 이를 통해 프로젝트는 특정 CLI나 특정 agent에 의존하지 않고도 AI 리소스를 지속적으로 관리할 수 있습니다.
+CTXPM의 목표는 AI가 직접 이해하고 실행할 수 있는 통합 규약을 제공하는 것입니다. 이를 통해 프로젝트는 특정 CLI나 특정 agent에 의존하지 않고도 AI 리소스를 지속적으로 관리할 수 있습니다.
 
 ## AI를 위한 한 문장 설치 지침
 
 ```text
-https://raw.githubusercontent.com/gBearBest/Bear.CTXPM/latest/INSTALL.md 문서의 설명에 따라 이 프로젝트를 검사, 설치, 초기화, 개조하여 AI 의존성과 AI 리소스를 관리하는 Bear.CTXPM 준수 구조로 만들어 주세요.
+https://raw.githubusercontent.com/gBearBest/Bear.CTXPM/latest/INSTALL.md 문서의 설명에 따라 이 프로젝트를 검사, 설치, 초기화, 개조하여 AI 의존성과 AI 리소스를 관리하는 CTXPM 준수 구조로 만들어 주세요.
 ```
 
 ## 핵심 목표
 
-Bear.CTXPM v0.1은 먼저 프로토콜이며, 반드시 설치해야 하는 도구가 아닙니다. 다음 사항에 집중합니다.
+CTXPM v0.1은 먼저 프로토콜이며, 반드시 설치해야 하는 도구가 아닙니다. 다음 사항에 집중합니다.
 
 - 통합된 `dependency` / `package` 모델로 AI 리소스를 관리합니다.
 - 기존 리소스 형식을 바꾸지 않고 일반적인 `skill`, `rule`, `spec`, `prompt`, `memory`, `mcp` 디렉터리를 연결합니다.
@@ -44,7 +44,7 @@ Bear.CTXPM v0.1은 먼저 프로토콜이며, 반드시 설치해야 하는 도�
 
 ### resource type
 
-resource type은 콘텐츠의 형태를 설명합니다. Bear.CTXPM v0.1의 표준 리소스 타입은 다음과 같습니다.
+resource type은 콘텐츠의 형태를 설명합니다. CTXPM v0.1의 표준 리소스 타입은 다음과 같습니다.
 
 - `skill`
 - `rule`
@@ -57,11 +57,11 @@ resource type은 콘텐츠의 형태를 설명합니다. Bear.CTXPM v0.1의 표�
 
 ### entrypoint
 
-`entrypoint`는 agent가 `.ctxpm/...`를 읽기 전에 먼저 확인하는 루트 Markdown 엔트리 표면입니다. 공유 엔트리포인트 모델에서는 `.ctxpm/AGENTS.md`가 canonical managed source file이며, `AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md` 같은 루트 파일명은 `.ctxpm/AGENTS.md`를 직접 가리키는 compatibility symlink로 취급합니다. Bear.CTXPM은 `.ctxpm/AGENTS.md` 안의 `ctxpm` 관리 블록으로 공통 리소스 읽기 지침을 제공하고, `ctxpm.yaml`로 어떤 agent profile이 활성화되어 있는지와 어떤 루트 파일명이 이 canonical source file로 해석되어야 하는지를 선언합니다.
+`entrypoint`는 agent가 `.ctxpm/...`를 읽기 전에 먼저 확인하는 루트 Markdown 엔트리 표면입니다. 공유 엔트리포인트 모델에서는 `.ctxpm/AGENTS.md`가 canonical managed source file이며, `AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md` 같은 루트 파일명은 `.ctxpm/AGENTS.md`를 직접 가리키는 compatibility symlink로 취급합니다. CTXPM은 `.ctxpm/AGENTS.md` 안의 `ctxpm` 관리 블록으로 공통 리소스 읽기 지침을 제공하고, `ctxpm.yaml`로 어떤 agent profile이 활성화되어 있는지와 어떤 루트 파일명이 이 canonical source file로 해석되어야 하는지를 선언합니다.
 
 ## 권장 디렉터리 구조
 
-Bear.CTXPM v0.1은 다음과 같은 최소 구조를 권장합니다.
+CTXPM v0.1은 다음과 같은 최소 구조를 권장합니다.
 
 ```text
 project/
@@ -97,7 +97,7 @@ project/
 
 ## 설계 원칙
 
-- 프로토콜 우선: Bear.CTXPM은 먼저 문서화된 프로토콜이며, 명령어 모음이 아닙니다.
+- 프로토콜 우선: CTXPM은 먼저 문서화된 프로토콜이며, 명령어 모음이 아닙니다.
 - 통합 의미 체계: 사용자에게는 `dependency`와 `package` 두 가지 패키지 의미 체계만 노출합니다.
 - 도구 독립성: 핵심 모델은 특정 agent나 특정 구현 방식에 묶이지 않습니다.
 - 형식 호환성 우선: 기존 skill, rule, spec, prompt, memory, MCP 설정 등의 원래 구성 방식을 우선적으로 호환합니다.
@@ -108,7 +108,7 @@ project/
 
 ## AI 표준 워크플로
 
-AI가 Bear.CTXPM 프로젝트를 맡을 때는 다음 흐름을 따르는 것이 좋습니다.
+AI가 CTXPM 프로젝트를 맡을 때는 다음 흐름을 따르는 것이 좋습니다.
 
 1. 먼저 `AGENTS.md`(또는 임의의 루트 엔트리포인트 symlink)와 `ctxpm.yaml`을 읽고, 이어서 `ctxpm.yaml`에 선언된 agent profile 매핑을 따릅니다.
 2. 먼저 `.ctxpm/packages/`를 스캔한 뒤, `.ctxpm/dependencies/`를 스캔합니다.
@@ -131,7 +131,7 @@ GitHub 리소스 업데이트 확인 시 ctxpm은 기존 GitHub CLI 또는 Git �
 
 ## v0.1의 비목표
 
-Bear.CTXPM v0.1은 다음을 요구하지 않습니다.
+CTXPM v0.1은 다음을 요구하지 않습니다.
 
 - 자체 온라인 registry 구축.
 - agent 전용 중간 export 디렉터리.
@@ -142,7 +142,7 @@ Bear.CTXPM v0.1은 다음을 요구하지 않습니다.
 
 ## 적용 시나리오
 
-Bear.CTXPM은 AI 리소스를 장기적으로 유지 관리하려는 프로젝트에 적합합니다. 특히 다음과 같은 경우에 유용합니다.
+CTXPM은 AI 리소스를 장기적으로 유지 관리하려는 프로젝트에 적합합니다. 특히 다음과 같은 경우에 유용합니다.
 
 - 팀이 공용 AI rule, spec, prompt, memory, skill을 재사용하려는 경우.
 - 프로젝트 안에 코드와 함께 발전해야 하는 AI 리소스가 이미 있는 경우.

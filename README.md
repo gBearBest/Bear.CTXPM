@@ -1,10 +1,10 @@
-# Bear.CTXPM Project Introduction
+# Bear. CTXPM Project Introduction
 
-![Bear.CTXPM social preview](docs/assets/social-preview.en.svg)
+![Bear. CTXPM social preview](docs/assets/social-preview.en.svg)
 
 [`en` English](README.md) | [`ja` 日本語](docs/README.ja.md) | [`ko` 한국어](docs/README.ko.md) | [`zh-CN` 简体中文](docs/README.zh-CN.md)
 
-Bear.CTXPM is a fully open-source protocol for managing AI resources. It uses unified `dependency` / `package` semantics to manage both external and internal AI resources in a project. Through documentation conventions, directory structure, and agent root entrypoint document bridging, AI agents can directly understand, discover, and use these resources inside a project.
+Bear. CTXPM (CTXPM) is a fully open-source protocol for managing AI resources. It uses unified `dependency` / `package` semantics to manage both external and internal AI resources in a project. Through documentation conventions, directory structure, and agent root entrypoint document bridging, AI agents can directly understand, discover, and use these resources inside a project.
 
 ## Background
 
@@ -13,17 +13,17 @@ As AI coding agents, project-level skills, rules, specifications, prompts, memor
 - External shared resources: resources from team-wide repositories, third-party repositories, or private registries that should be referenced and reused like dependencies, but whose original content should not be committed into the project.
 - Project-local resources: resources tightly coupled to the current business domain, collaboration model, and code structure. They should be versioned like source code, participate in review, and evolve with the project.
 
-Bear.CTXPM aims to provide a unified convention that AI can directly understand and execute, so a project can continuously manage AI resources without depending on a specific CLI or agent.
+CTXPM aims to provide a unified convention that AI can directly understand and execute, so a project can continuously manage AI resources without depending on a specific CLI or agent.
 
 ## One-line Installation Instruction for AI Agents
 
 ```text
-Please follow the instructions in https://raw.githubusercontent.com/gBearBest/Bear.CTXPM/latest/INSTALL.md to inspect, install, initialize, and refactor this project into a Bear.CTXPM-compliant structure for managing AI dependencies and resources.
+Please follow the instructions in https://raw.githubusercontent.com/gBearBest/Bear.CTXPM/latest/INSTALL.md to inspect, install, initialize, and refactor this project into a CTXPM-compliant structure for managing AI dependencies and resources.
 ```
 
 ## Core Goals
 
-Bear.CTXPM v0.1 is first a protocol, not a tool that must be installed. It focuses on:
+CTXPM v0.1 is first a protocol, not a tool that must be installed. It focuses on:
 
 - Managing AI resources with a unified `dependency` / `package` model.
 - Integrating common `skill`, `rule`, `spec`, `prompt`, `memory`, and `mcp` directories without transforming their original formats.
@@ -44,7 +44,7 @@ A `package` represents an AI resource maintained inside the project. Its content
 
 ### resource type
 
-A resource type describes the shape of the content. Standard resource types in Bear.CTXPM v0.1 include:
+A resource type describes the shape of the content. Standard resource types in CTXPM v0.1 include:
 
 - `skill`
 - `rule`
@@ -57,11 +57,11 @@ A resource type describes the shape of the content. Standard resource types in B
 
 ### entrypoint
 
-An `entrypoint` is a root Markdown entry surface that agents read before scanning `.ctxpm/...`. The managed content lives at `.ctxpm/AGENTS.md`, while all root-level agent entrypoint files (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, etc.) are symlinks that point directly to `.ctxpm/AGENTS.md`. Bear.CTXPM uses the managed `ctxpm` block in `.ctxpm/AGENTS.md` to provide one shared set of resource-reading instructions, and uses `ctxpm.yaml` to declare which agent profiles are enabled and which compatibility root filenames should resolve to that canonical source file.
+An `entrypoint` is a root Markdown entry surface that agents read before scanning `.ctxpm/...`. The managed content lives at `.ctxpm/AGENTS.md`, while all root-level agent entrypoint files (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, etc.) are symlinks that point directly to `.ctxpm/AGENTS.md`. CTXPM uses the managed `ctxpm` block in `.ctxpm/AGENTS.md` to provide one shared set of resource-reading instructions, and uses `ctxpm.yaml` to declare which agent profiles are enabled and which compatibility root filenames should resolve to that canonical source file.
 
 ## Recommended Directory Structure
 
-Bear.CTXPM v0.1 recommends the following minimal project structure:
+CTXPM v0.1 recommends the following minimal project structure:
 
 ```text
 project/
@@ -97,7 +97,7 @@ Where:
 
 ## Design Principles
 
-- Protocol first: Bear.CTXPM is first a documented protocol, not a command set.
+- Protocol first: CTXPM is first a documented protocol, not a command set.
 - Unified semantics: expose only two package semantics to users, `dependency` and `package`.
 - Tool agnostic: the core model is not bound to any specific agent or implementation.
 - Format compatibility first: prioritize compatibility with existing native organization patterns for skills, rules, specs, prompts, memories, MCP configuration, and similar resources.
@@ -108,7 +108,7 @@ Where:
 
 ## Standard AI Workflow
 
-When an AI takes over a Bear.CTXPM project, it is recommended to follow this workflow:
+When an AI takes over a CTXPM project, it is recommended to follow this workflow:
 
 1. Read `AGENTS.md` (or any root entrypoint symlink) and `ctxpm.yaml`, then follow any agent profile mappings declared in `ctxpm.yaml`.
 2. Scan `.ctxpm/packages/` first, then `.ctxpm/dependencies/`.
@@ -131,7 +131,7 @@ For GitHub resources, ctxpm can use existing GitHub CLI or Git credentials when 
 
 ## Non-goals in v0.1
 
-Bear.CTXPM v0.1 does not require:
+CTXPM v0.1 does not require:
 
 - A self-hosted online registry.
 - Agent-specific intermediate export directories.
@@ -142,7 +142,7 @@ Bear.CTXPM v0.1 does not require:
 
 ## Use Cases
 
-Bear.CTXPM is suitable for projects that want to maintain AI resources over the long term, especially when:
+CTXPM is suitable for projects that want to maintain AI resources over the long term, especially when:
 
 - Teams want to reuse shared AI rules, specifications, prompts, memories, or skills.
 - A project already has AI resources that need to evolve together with the code.

@@ -26,7 +26,7 @@ ctxpm --version
 
 ## init
 
-Initialize the current directory as a Bear.CTXPM project. Creates `ctxpm.yaml`, `.ctxpm/AGENTS.md`, root-level entrypoint symlinks, `.gitignore` rules, and installs the bundled `ctxpm` skill.
+Initialize the current directory as a CTXPM project. Creates `ctxpm.yaml`, `.ctxpm/AGENTS.md`, root-level entrypoint symlinks, `.gitignore` rules, and installs the bundled `ctxpm` skill.
 
 ```
 ctxpm init [--agent <profile>] [--project-name <name>] [--force] [--dry-run]

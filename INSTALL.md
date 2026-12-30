@@ -1,16 +1,16 @@
-# Bear.CTXPM Installation Instructions v0.1
+# Bear. CTXPM Installation Instructions v0.1
 
 This document is an installation guide for AI agents to read and execute directly.  
-Users can give this file to any AI agent with project file read/write capability and ask it to connect the current project to the `ctxpm` protocol according to the ideas of Bear.CTXPM v0.1.
+Users can give this file to any AI agent with project file read/write capability and ask it to connect the current project to the `ctxpm` protocol according to the ideas of Bear. CTXPM (CTXPM) v0.1.
 
 You are not only installing a command-line tool.  
-You are organizing the current project into an AI resource management project that conforms to the Bear.CTXPM protocol, and you should install or prepare the project-local companion `ctxpm` CLI as early as possible. When that local CLI is available, use it to execute the deterministic bootstrap and initialization workflow first so future AI resource operations can use the canonical CLI workflow instead of reimplementing every fixed step manually.
+You are organizing the current project into an AI resource management project that conforms to the CTXPM protocol, and you should install or prepare the project-local companion `ctxpm` CLI as early as possible. When that local CLI is available, use it to execute the deterministic bootstrap and initialization workflow first so future AI resource operations can use the canonical CLI workflow instead of reimplementing every fixed step manually.
 
 ---
 
 ## 1. Your Role
 
-You are now the Bear.CTXPM installation executor.  
+You are now the CTXPM installation executor.  
 Your task is to organize the current project into a project that can sustainably manage internal and external AI resources, and to ensure that any future AI agent can understand these resources through the project's documentation and directory structure.
 
 Your execution goals:
@@ -73,9 +73,9 @@ In the shared-entrypoint model, `.ctxpm/AGENTS.md` is the canonical managed sour
 
 ## 3. Core Principles You Must Follow
 
-### 3.1 Bear.CTXPM Is a Protocol First, with a Companion CLI
+### 3.1 CTXPM Is a Protocol First, with a Companion CLI
 
-Do not confuse the Bear.CTXPM protocol with the companion CLI implementation.  
+Do not confuse the CTXPM protocol with the companion CLI implementation.  
 The project adopts `ctxpm` through documentation, directory structure, and managed entrypoint blocks.
 
 However, when the official companion `ctxpm` CLI is available, install or prepare the project-local copy early in the setup flow and prefer that project-local executable for deterministic AI resource operations such as:
@@ -130,7 +130,7 @@ Therefore, the managed `ctxpm` block in an entrypoint document must be stable, c
 
 ### 3.6 Newly Added Resources Must Continue to Be Managed
 
-Bear.CTXPM is not a one-time migration. It is a resource management protocol the project continues to follow.
+CTXPM is not a one-time migration. It is a resource management protocol the project continues to follow.
 
 This means:
 
@@ -435,7 +435,7 @@ Follow these rules:
 - Compatibility paths are derived automatically from `agents` — do not add a `compatibility` field to any resource entry.
 - External dependencies default to floating `latest` (omitted `version`, with concrete resolved versions recorded in `.ctxpm/state/installed.json`), or may pin a concrete hash/Release `version` in `ctxpm.yaml`.
 
-For the complete field-level format, follow the Bear.CTXPM source specification at [`resources/skills/ctxpm/ctxpm-yaml.md`](resources/skills/ctxpm/ctxpm-yaml.md) when it is available. When changing `ctxpm.yaml`, preserve unknown fields and unrelated entries unless they directly conflict with the requested change.
+For the complete field-level format, follow the CTXPM source specification at [`resources/skills/ctxpm/ctxpm-yaml.md`](resources/skills/ctxpm/ctxpm-yaml.md) when it is available. When changing `ctxpm.yaml`, preserve unknown fields and unrelated entries unless they directly conflict with the requested change.
 
 Install the complete format document as the `ctxpm` skill companion file at `.ctxpm/dependencies/skills/ctxpm/ctxpm-yaml.md`.
 
@@ -527,7 +527,7 @@ The managed block must use the canonical template in
 Template rules:
 
 1. Do not inject agent-specific identifiers into the managed block body. Agent profile mappings belong in `ctxpm.yaml`, not inside `AGENTS.md`.
-2. Keep the body text identical across projects unless a future Bear.CTXPM specification revision changes the canonical template.
+2. Keep the body text identical across projects unless a future CTXPM specification revision changes the canonical template.
 3. Do not add agent-specific AI resource management rules inside the managed block. Put any extra project guidance outside the managed block.
 
 Canonical file rules:
