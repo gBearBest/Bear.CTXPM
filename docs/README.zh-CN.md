@@ -155,7 +155,7 @@ Schema 2.0 将公共 `source` 提升到依赖组，以组级 `type` 和 `path: s
 提供默认值；单个资源通常只需 `name`（省略 `version` 默认跟踪浮动 `latest`）或可选的固定 `version`，特殊路径由资源 `path` 覆盖。
 本地目录由工具推导生成，各资源仍独立版本控制、安装和更新。
 
-普通命令与新项目 `init` 继续保留 1.0。先升级项目本地 ctxpm，再通过
+遗留的 Schema 1.0 项目可先升级项目本地 ctxpm，再通过
 `ctxpm manifest capabilities --json` 查看支持能力，并运行
 `ctxpm manifest migrate --to 2.0 --dry-run` 预览；确认转换后去掉 `--dry-run`。
 转换不联网；应用后会省略 `agents`（默认注册全部已识别 agent 并同步入口、兼容软链接与 `.gitignore`），将依赖解除固定为省略（`latest`）并写入 `.ctxpm/state/installed.json`，同时将非标准本地路径迁移到 Schema 2.0 推导路径。

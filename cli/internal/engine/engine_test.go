@@ -73,21 +73,23 @@ func TestInstallRepairsDependencyCompatibilityWithoutSource(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(dependencyPath)), []byte("shared\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	writeManifestForTest(t, root, &manifest.Manifest{
-		Version: manifest.CurrentManifestVersion,
-		Project: manifest.Project{Name: "sample"},
-		Agents:  []string{"generic"},
-		Dependencies: []manifest.Resource{
-			{
-				Name:          "shared-rule",
-				Type:          "rule",
-				Layout:        manifest.LayoutFile,
-				Path:          dependencyPath,
-				Entry:         "shared-rule.md",
-				Compatibility: []string{compatPath},
-			},
-		},
-	})
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(`version: 1.0
+project:
+  name: sample
+agents:
+  - generic
+dependencies:
+  - name: shared-rule
+    type: rule
+    layout: file
+    path: .ctxpm/dependencies/rules/shared-rule.md
+    entry: shared-rule.md
+    compatibility:
+      - .agents/rules/shared-rule.md
+packages: []
+`), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
 
 	app := New(root)
 	result, err := app.Install(context.Background(), InstallOptions{Only: "shared-rule"})
@@ -205,7 +207,7 @@ func TestInstallIndexesCanonicalPackageFromCtxpmDirectory(t *testing.T) {
 	}
 }
 
-func TestInstallIndexesCanonicalDependencyFromCtxpmDirectory(t *testing.T) {
+func TestInstallIgnoresUnmanagedDependencyInCtxpmDirectory(t *testing.T) {
 	root := t.TempDir()
 	dependencyRoot := filepath.Join(root, ".ctxpm", "dependencies", "rules")
 	if err := os.MkdirAll(dependencyRoot, 0o755); err != nil {
@@ -227,37 +229,15 @@ func TestInstallIndexesCanonicalDependencyFromCtxpmDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Install() error = %v", err)
 	}
-	if len(result.Actions) != 1 {
-		t.Fatalf("Install() actions = %d, want 1", len(result.Actions))
+	if len(result.Actions) != 0 {
+		t.Fatalf("Install() actions = %+v, want 0 for unmanaged dependency", result.Actions)
 	}
-	if result.Actions[0].Kind != "dependency" || result.Actions[0].Status != "linked" {
-		t.Fatalf("Install() action = %+v", result.Actions[0])
-	}
-
 	loaded, _, err := manifest.Load(root)
 	if err != nil {
 		t.Fatalf("manifest.Load() error = %v", err)
 	}
-	found := false
-	for _, dep := range loaded.Dependencies {
-		if dep.Name != "shared-rule" {
-			continue
-		}
-		found = true
-		if dep.Path != ".ctxpm/dependencies/rules/shared-rule.md" {
-			t.Fatalf("dependency path = %q", dep.Path)
-		}
-		break
-	}
-	if !found {
-		t.Fatalf("dependencies = %+v", loaded.Dependencies)
-	}
-	target, err := os.Readlink(filepath.Join(root, ".agents", "rules", "shared-rule.md"))
-	if err != nil {
-		t.Fatalf("Readlink() error = %v", err)
-	}
-	if target != "../../.ctxpm/dependencies/rules/shared-rule.md" {
-		t.Fatalf("compat symlink = %q", target)
+	if len(loaded.Dependencies) != 0 {
+		t.Fatalf("dependencies = %+v, want empty", loaded.Dependencies)
 	}
 }
 
@@ -279,7 +259,14 @@ func TestInitCreatesV2Manifest(t *testing.T) {
 		t.Fatalf("manifest.Load() error = %v", err)
 	}
 	if loaded.Version != manifest.CurrentManifestVersion {
-		t.Fatalf("manifest version = %s", loaded.Version)
+		t.Fatalf("manifest version = %s, want %s", loaded.Version, manifest.CurrentManifestVersion)
+	}
+	raw := readFileForTest(t, filepath.Join(root, "ctxpm.yaml"))
+	if !strings.HasPrefix(raw, "version: 2.0\n") {
+		t.Fatalf("ctxpm.yaml should start with version: 2.0:\n%s", raw)
+	}
+	if !strings.Contains(raw, "resources:\n") || !strings.Contains(raw, "name: ctxpm") {
+		t.Fatalf("ctxpm.yaml should use grouped resources structure for ctxpm:\n%s", raw)
 	}
 	if len(loaded.Dependencies) != 1 {
 		t.Fatalf("dependencies = %d, want 1", len(loaded.Dependencies))
@@ -920,7 +907,7 @@ func TestInitRegistersExistingCanonicalPackageFromCtxpmDirectory(t *testing.T) {
 	}
 }
 
-func TestInitRegistersExistingCanonicalDependencyFromCtxpmDirectory(t *testing.T) {
+func TestInitIgnoresUnmanagedCanonicalDependencyFromCtxpmDirectory(t *testing.T) {
 	root := t.TempDir()
 	dependencyPath := filepath.Join(root, ".ctxpm", "dependencies", "rules")
 	if err := os.MkdirAll(dependencyPath, 0o755); err != nil {
@@ -935,34 +922,91 @@ func TestInitRegistersExistingCanonicalDependencyFromCtxpmDirectory(t *testing.T
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
-	if !hasString(result.DependenciesCreated, "shared-rule") {
-		t.Fatalf("DependenciesCreated = %v", result.DependenciesCreated)
+	if hasString(result.DependenciesCreated, "shared-rule") {
+		t.Fatalf("DependenciesCreated should not include unmanaged dependency: %v", result.DependenciesCreated)
 	}
 
 	loaded, _, err := manifest.Load(root)
 	if err != nil {
 		t.Fatalf("manifest.Load() error = %v", err)
 	}
-	found := false
+	if loaded.Version != manifest.CurrentManifestVersion {
+		t.Fatalf("manifest version = %s, want %s", loaded.Version, manifest.CurrentManifestVersion)
+	}
 	for _, dep := range loaded.Dependencies {
-		if dep.Name != "shared-rule" {
-			continue
+		if dep.Name == "shared-rule" {
+			t.Fatalf("unmanaged sourceless dependency should not be registered: %+v", loaded.Dependencies)
 		}
-		found = true
-		if dep.Path != ".ctxpm/dependencies/rules/shared-rule.md" {
-			t.Fatalf("dependency path = %q", dep.Path)
-		}
-		break
 	}
-	if !found {
-		t.Fatalf("dependencies = %+v", loaded.Dependencies)
+}
+
+func TestLegacyV1ManifestRejectsMutatingCommands(t *testing.T) {
+	root := t.TempDir()
+	raw := `version: 1.0
+project:
+  name: legacy
+agents:
+  - generic
+dependencies: []
+packages: []
+`
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	target, err := os.Readlink(filepath.Join(root, ".agents", "rules", "shared-rule.md"))
+	app := New(root)
+	checks := []struct {
+		name string
+		fn   func() error
+	}{
+		{"init", func() error { _, err := app.Init(InitOptions{Agent: "generic"}); return err }},
+		{"add", func() error { _, err := app.Add(context.Background(), AddOptions{SourceURL: "https://example.com/rule.md", Type: "rule"}); return err }},
+		{"remove", func() error { _, err := app.Remove(RemoveOptions{Name: "missing"}); return err }},
+		{"migrate", func() error { _, err := app.Migrate(MigrateOptions{All: true}); return err }},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			err := check.fn()
+			if err == nil || !strings.Contains(err.Error(), "ctxpm manifest migrate --to 2.0") {
+				t.Fatalf("%s error = %v, want migration guidance", check.name, err)
+			}
+		})
+	}
+	if got := readFileForTest(t, filepath.Join(root, "ctxpm.yaml")); got != raw {
+		t.Fatalf("rejected commands modified 1.0 manifest:\n%s", got)
+	}
+}
+
+func TestInitCreatesV2ManifestWhenPreinstalledLocalCLIExists(t *testing.T) {
+	root := t.TempDir()
+	localCLI := filepath.Join(root, ".ctxpm", "dependencies", "skills", "ctxpm", "cli", "ctxpm")
+	if err := os.MkdirAll(filepath.Dir(localCLI), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(localCLI, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	app := New(root)
+	if _, err := app.Init(InitOptions{}); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+
+	loaded, _, err := manifest.Load(root)
 	if err != nil {
-		t.Fatalf("Readlink() error = %v", err)
+		t.Fatalf("manifest.Load() error = %v", err)
 	}
-	if target != "../../.ctxpm/dependencies/rules/shared-rule.md" {
-		t.Fatalf("compat symlink = %q", target)
+	if loaded.Version != manifest.CurrentManifestVersion {
+		t.Fatalf("manifest version = %s, want %s", loaded.Version, manifest.CurrentManifestVersion)
+	}
+	if len(loaded.Dependencies) != 1 || loaded.Dependencies[0].Name != "ctxpm" || loaded.Dependencies[0].Source == nil || loaded.Dependencies[0].Source.Type != "git" {
+		t.Fatalf("dependencies = %+v, want ctxpm with git source", loaded.Dependencies)
+	}
+	validation, err := app.Validate()
+	if err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if !validation.OK {
+		t.Fatalf("Validate() failed: %v", validation.Issues)
 	}
 }
 
@@ -1350,7 +1394,7 @@ func TestInstallSkipsCurrentDependencyAndRepairsModifiedContent(t *testing.T) {
 		Dependencies: []manifest.Resource{{
 			Name: "reviewer", Type: "rule", Layout: manifest.LayoutFile,
 			Path: ".ctxpm/dependencies/rules/reviewer.md", Entry: "reviewer.md",
-			Source:  &manifest.Source{Type: "url", URL: server.URL, Entry: "reviewer.md"},
+			Source:  &manifest.Source{Type: "url", URL: server.URL + "/reviewer.md", Entry: "reviewer.md"},
 			Version: contentHash,
 		}},
 	})
@@ -1402,7 +1446,7 @@ func TestUpdateDoesNotReinstallTheDependencyItJustUpdated(t *testing.T) {
 		Dependencies: []manifest.Resource{{
 			Name: "reviewer", Type: "rule", Layout: manifest.LayoutFile,
 			Path: ".ctxpm/dependencies/rules/reviewer.md", Entry: "reviewer.md",
-			Source:  &manifest.Source{Type: "url", URL: server.URL, Entry: "reviewer.md"},
+			Source:  &manifest.Source{Type: "url", URL: server.URL + "/reviewer.md", Entry: "reviewer.md"},
 			Version: "sha256:stale",
 		}},
 	})
@@ -2658,21 +2702,12 @@ func TestInstallPreparesBundledCtxpmLocalCLI(t *testing.T) {
 		Version: manifest.CurrentManifestVersion,
 		Project: manifest.Project{Name: "sample"},
 		Agents:  []string{"generic"},
-		Dependencies: []manifest.Resource{
-			{
-				Name:          "ctxpm",
-				Type:          "skill",
-				Layout:        manifest.LayoutDir,
-				Path:          ".ctxpm/dependencies/skills/ctxpm",
-				Entry:         "SKILL.md",
-				Compatibility: []string{".agents/skills/ctxpm"},
-			},
-		},
+		Dependencies: []manifest.Resource{bundledCtxpmResource([]string{"generic"}, "")},
 		Packages: []manifest.Resource{},
 	})
 
 	app := New(root)
-	result, err := app.Install(context.Background(), InstallOptions{Only: "ctxpm"})
+	result, err := app.Install(context.Background(), InstallOptions{Only: "ctxpm", BundledCtxpmRelease: true})
 	if err != nil {
 		t.Fatalf("Install() error = %v", err)
 	}

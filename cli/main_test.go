@@ -21,7 +21,7 @@ import (
 func TestRunUpdatePrintsPartialJSONAndReturnsError(t *testing.T) {
 	var second atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/second" && second.Add(1) > 1 {
+		if r.URL.Path == "/second.md" && second.Add(1) > 1 {
 			http.Error(w, "unavailable", 503)
 			return
 		}
@@ -31,7 +31,7 @@ func TestRunUpdatePrintsPartialJSONAndReturnsError(t *testing.T) {
 	root := t.TempDir()
 	deps := []manifest.Resource{}
 	for _, name := range []string{"first", "second", "third"} {
-		deps = append(deps, manifest.Resource{Name: name, Type: "rule", Layout: manifest.LayoutFile, Path: ".ctxpm/dependencies/rules/" + name + ".md", Entry: name + ".md", Source: &manifest.Source{Type: "url", URL: server.URL + "/" + name, Entry: name + ".md"}, Version: "sha256:old"})
+		deps = append(deps, manifest.Resource{Name: name, Type: "rule", Layout: manifest.LayoutFile, Path: ".ctxpm/dependencies/rules/" + name + ".md", Entry: name + ".md", Source: &manifest.Source{Type: "url", URL: server.URL + "/" + name + ".md", Entry: name + ".md"}, Version: "sha256:old"})
 	}
 	if _, err := manifest.Save(root, &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: deps}); err != nil {
 		t.Fatal(err)

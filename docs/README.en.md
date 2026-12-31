@@ -154,9 +154,9 @@ CTXPM is suitable for projects that want to maintain AI resources over the long 
 Manifest schema 2.0 groups dependencies by source, with default resource `type`
 and upstream `path: skills/{name}`. Individual resources keep their own optional
 versions (defaulting to floating `latest`) and may override the path; local
-targets are derived. Ordinary commands and new `init` runs retain 1.0. Upgrade
-the project-local CLI first, inspect `ctxpm manifest capabilities --json`, then
-preview the explicit conversion using `ctxpm manifest migrate --to 2.0 --dry-run`.
+targets are derived. Legacy schema 1.0 manifests can be migrated explicitly
+with `ctxpm manifest migrate --to 2.0 --dry-run` (upgrade the project-local CLI
+first, then inspect `ctxpm manifest capabilities --json`).
 Applying it performs no downloads; it omits `agents` (enrolling all recognized
 agents and syncing entrypoints, compatibility links, and `.gitignore`), unpins
 dependencies to omitted (`latest`) while seeding `.ctxpm/state/installed.json`,

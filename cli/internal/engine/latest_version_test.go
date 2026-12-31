@@ -173,7 +173,7 @@ func TestLatestURLDependencyInstallCheckUpdatesAndUpdate(t *testing.T) {
 			Path:    ".ctxpm/dependencies/rules/policy.md",
 			Entry:   "policy.md",
 			Version: manifest.DefaultDependencyVersion,
-			Source:  &manifest.Source{Type: "url", URL: server.URL, Entry: "policy.md"},
+			Source:  &manifest.Source{Type: "url", URL: server.URL + "/policy.md", Entry: "policy.md"},
 		}},
 		Packages: []manifest.Resource{},
 	})

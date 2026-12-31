@@ -18,8 +18,8 @@ import (
 const manifestIndent = 2
 
 const (
-	CurrentManifestVersion = "1.0"
-	GroupedManifestVersion = "2.0"
+	LegacyManifestVersion  = "1.0"
+	CurrentManifestVersion = "2.0"
 
 	LayoutFile = "file"
 	LayoutDir  = "dir"
@@ -138,32 +138,6 @@ func SyncVersion(root string) (bool, error) {
 	return false, err
 }
 
-func marshalManifest(m *Manifest) ([]byte, error) {
-	// Strip deprecated fields before encoding — they must never appear in saved yaml.
-	stripped := *m
-	stripped.Entrypoints = nil
-	deps := make([]Resource, len(m.Dependencies))
-	for i, r := range m.Dependencies {
-		deps[i] = r
-		deps[i].Compatibility = nil
-	}
-	stripped.Dependencies = deps
-	pkgs := make([]Resource, len(m.Packages))
-	for i, r := range m.Packages {
-		pkgs[i] = r
-		pkgs[i].Compatibility = nil
-	}
-	stripped.Packages = pkgs
-
-	data, err := marshalYAML(&stripped)
-	if err != nil {
-		return nil, err
-	}
-	quoted := fmt.Sprintf("version: %q\n", m.Version)
-	plain := "version: " + m.Version + "\n"
-	return []byte(strings.Replace(string(data), quoted, plain, 1)), nil
-}
-
 func UpdateResourceVersions(root string, versions map[string]string) (bool, error) {
 	if len(versions) == 0 {
 		return false, nil
@@ -184,7 +158,7 @@ func UpdateResourceVersions(root string, versions map[string]string) (bool, erro
 	if err := yaml.Unmarshal(data, &header); err != nil {
 		return false, err
 	}
-	if header.Version != "" && header.Version != CurrentManifestVersion && header.Version != GroupedManifestVersion {
+	if header.Version != "" && header.Version != LegacyManifestVersion && header.Version != CurrentManifestVersion {
 		return false, fmt.Errorf("unsupported ctxpm.yaml version %s", header.Version)
 	}
 	text := newManifestText(data)
@@ -195,7 +169,7 @@ func UpdateResourceVersions(root string, versions map[string]string) (bool, erro
 	if len(doc.Content) == 0 {
 		return false, errors.New("ctxpm manifest is empty")
 	}
-	if header.Version == GroupedManifestVersion {
+	if header.Version == CurrentManifestVersion {
 		if _, err := Parse(data); err != nil {
 			return false, err
 		}
@@ -241,7 +215,7 @@ func UpdateResourceVersions(root string, versions map[string]string) (bool, erro
 		}
 	}
 
-	if header.Version == GroupedManifestVersion {
+	if header.Version == CurrentManifestVersion {
 		if _, err := Parse([]byte(text.String())); err != nil {
 			return false, fmt.Errorf("invalid manifest version edit: %w", err)
 		}
@@ -265,7 +239,7 @@ func (m *Manifest) Validate() error {
 	if strings.TrimSpace(m.Version) == "" {
 		m.Version = CurrentManifestVersion
 	}
-	if m.Version != CurrentManifestVersion && m.Version != GroupedManifestVersion {
+	if m.Version != LegacyManifestVersion && m.Version != CurrentManifestVersion {
 		return fmt.Errorf("unsupported ctxpm.yaml version %s", m.Version)
 	}
 	if strings.TrimSpace(m.Project.Name) == "" {
@@ -286,7 +260,7 @@ func (m *Manifest) Validate() error {
 			return err
 		}
 	}
-	if m.Version == GroupedManifestVersion {
+	if m.Version == CurrentManifestVersion {
 		return validateTargets(m)
 	}
 	return nil
@@ -821,22 +795,6 @@ type resourceVersionEdit struct {
 	value     string
 }
 
-type resourceBlock struct {
-	name  string
-	lines []string
-}
-
-type resourceSection struct {
-	key         string
-	keyLine     int
-	endLine     int
-	inlineEmpty bool
-	itemIndent  string
-	prefix      []string
-	suffix      []string
-	items       []resourceBlock
-}
-
 func versionEdits(root *yaml.Node, lines []string, versions map[string]string) ([]resourceVersionEdit, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, errors.New("ctxpm manifest root must be a mapping")
@@ -850,7 +808,7 @@ func versionEdits(root *yaml.Node, lines []string, versions map[string]string) (
 			continue
 		}
 		items := sequence.Content
-		if target == "dependencies" && scalarValue(root, "version") == GroupedManifestVersion {
+		if target == "dependencies" && scalarValue(root, "version") == CurrentManifestVersion {
 			items = nil
 			for _, group := range sequence.Content {
 				if resources := mappingValue(group, "resources"); resources != nil {
@@ -904,251 +862,46 @@ func versionEdits(root *yaml.Node, lines []string, versions map[string]string) (
 	return edits, nil
 }
 
-func addResource(root, section string, resource Resource, sortByName bool) (bool, error) {
-	if m, _, err := Load(root); err != nil {
+func addResource(root, section string, resource Resource, _ bool) (bool, error) {
+	m, _, err := Load(root)
+	if err != nil {
 		return false, err
-	} else if m.Version == GroupedManifestVersion {
-		if m.HasResource(resource.Name) {
-			return false, fmt.Errorf("resource %q already exists", resource.Name)
-		}
+	}
+	if m.Version != CurrentManifestVersion {
+		return false, fmt.Errorf("ctxpm.yaml uses legacy schema %s; run 'ctxpm manifest migrate --to %s' first", m.Version, CurrentManifestVersion)
+	}
+	if m.HasResource(resource.Name) {
+		return false, fmt.Errorf("resource %q already exists", resource.Name)
+	}
+	if section == "packages" {
+		m.Packages = append(m.Packages, resource)
+	} else {
 		m.Dependencies = append(m.Dependencies, resource)
-		_, err = Save(root, m)
-		return err == nil, err
 	}
-	manifestPath, text, rootNode, err := loadManifestDocument(root)
-	if err != nil {
-		return false, err
-	}
-	resourceSection, err := parseResourceSection(rootNode, text.lines, section)
-	if err != nil {
-		return false, err
-	}
-	blockLines, err := marshalResourceBlock(resource, resourceSection.itemIndent)
-	if err != nil {
-		return false, err
-	}
-	blocks := make([]resourceBlock, 0, len(resourceSection.items)+1)
-	blocks = append(blocks, cloneBlocks(resourceSection.items)...)
-	blocks = append(blocks, resourceBlock{name: resource.Name, lines: blockLines})
-	if sortByName {
-		sort.SliceStable(blocks, func(i, j int) bool {
-			return blocks[i].name < blocks[j].name
-		})
-	}
-	updatedLines, err := rewriteResourceSection(text.lines, *resourceSection, blocks)
-	if err != nil {
-		return false, err
-	}
-	if equalLines(text.lines, updatedLines) {
-		return false, nil
-	}
-	text.lines = updatedLines
-	return true, os.WriteFile(manifestPath, []byte(text.String()), 0o644)
+	_, err = Save(root, m)
+	return err == nil, err
 }
 
 func removeResource(root, section, name string) (bool, error) {
-	if m, _, err := Load(root); err != nil {
-		return false, err
-	} else if m.Version == GroupedManifestVersion {
-		resources := &m.Dependencies
-		if section == "packages" {
-			resources = &m.Packages
-		}
-		for i, r := range *resources {
-			if r.Name == name {
-				*resources = append((*resources)[:i], (*resources)[i+1:]...)
-				_, err = Save(root, m)
-				return err == nil, err
-			}
-		}
-		return false, nil
-	}
-	manifestPath, text, rootNode, err := loadManifestDocument(root)
+	m, _, err := Load(root)
 	if err != nil {
 		return false, err
 	}
-	resourceSection, err := parseResourceSection(rootNode, text.lines, section)
-	if err != nil {
-		return false, err
+	if m.Version != CurrentManifestVersion {
+		return false, fmt.Errorf("ctxpm.yaml uses legacy schema %s; run 'ctxpm manifest migrate --to %s' first", m.Version, CurrentManifestVersion)
 	}
-	filtered := make([]resourceBlock, 0, len(resourceSection.items))
-	removed := false
-	for _, block := range resourceSection.items {
-		if block.name == name {
-			removed = true
-			continue
-		}
-		filtered = append(filtered, cloneBlock(block))
+	resources := &m.Dependencies
+	if section == "packages" {
+		resources = &m.Packages
 	}
-	if !removed {
-		return false, nil
-	}
-	updatedLines, err := rewriteResourceSection(text.lines, *resourceSection, filtered)
-	if err != nil {
-		return false, err
-	}
-	if equalLines(text.lines, updatedLines) {
-		return false, nil
-	}
-	text.lines = updatedLines
-	return true, os.WriteFile(manifestPath, []byte(text.String()), 0o644)
-}
-
-func loadManifestDocument(root string) (string, manifestText, *yaml.Node, error) {
-	manifestPath := filepath.Join(root, "ctxpm.yaml")
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", manifestText{}, nil, ErrNotFound
-		}
-		return "", manifestText{}, nil, err
-	}
-	text := newManifestText(data)
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return "", manifestText{}, nil, err
-	}
-	if len(doc.Content) == 0 {
-		return "", manifestText{}, nil, errors.New("ctxpm manifest is empty")
-	}
-	return manifestPath, text, doc.Content[0], nil
-}
-
-func parseResourceSection(root *yaml.Node, lines []string, section string) (*resourceSection, error) {
-	if root.Kind != yaml.MappingNode {
-		return nil, errors.New("ctxpm manifest root must be a mapping")
-	}
-	entryIndex := -1
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value == section {
-			entryIndex = i
-			break
+	for i, r := range *resources {
+		if r.Name == name {
+			*resources = append((*resources)[:i], (*resources)[i+1:]...)
+			_, err = Save(root, m)
+			return err == nil, err
 		}
 	}
-	if entryIndex < 0 {
-		return nil, fmt.Errorf("%s section was not found in ctxpm.yaml", section)
-	}
-
-	keyNode := root.Content[entryIndex]
-	valueNode := root.Content[entryIndex+1]
-	endLine := len(lines)
-	if entryIndex+2 < len(root.Content) {
-		endLine = root.Content[entryIndex+2].Line - 1
-	}
-	resourceSection := &resourceSection{
-		key:         section,
-		keyLine:     keyNode.Line - 1,
-		endLine:     endLine,
-		inlineEmpty: sectionLineHasInlineEmpty(lines[keyNode.Line-1]),
-		itemIndent:  strings.Repeat(" ", keyNode.Column-1+manifestIndent),
-	}
-	if valueNode.Kind != yaml.SequenceNode {
-		return resourceSection, nil
-	}
-	if len(valueNode.Content) == 0 {
-		return resourceSection, nil
-	}
-
-	rawStarts := make([]int, len(valueNode.Content))
-	itemNames := make([]string, len(valueNode.Content))
-	for i, item := range valueNode.Content {
-		if item.Kind != yaml.MappingNode {
-			return nil, fmt.Errorf("%s entries must be mappings", section)
-		}
-		nameValue := mappingValue(item, "name")
-		if nameValue == nil || strings.TrimSpace(nameValue.Value) == "" {
-			return nil, fmt.Errorf("%s entry is missing name", section)
-		}
-		rawStarts[i] = item.Line - 1
-		itemNames[i] = nameValue.Value
-	}
-
-	if len(rawStarts) > 0 {
-		resourceSection.itemIndent = strings.Repeat(" ", leadingSpaceCount(lines[rawStarts[0]]))
-	}
-	suffixStart := endLine
-	for suffixStart > rawStarts[len(rawStarts)-1] && isBlankOrCommentLine(lines[suffixStart-1]) {
-		suffixStart--
-	}
-
-	starts := make([]int, len(rawStarts))
-	for i, rawStart := range rawStarts {
-		start := rawStart
-		commentStart := start
-		lowerBound := resourceSection.keyLine + 1
-		if i > 0 {
-			lowerBound = rawStarts[i-1] + 1
-		}
-		for commentStart > lowerBound && isCommentLine(lines[commentStart-1]) {
-			commentStart--
-		}
-		if commentStart < start {
-			for commentStart > lowerBound && isBlankLine(lines[commentStart-1]) {
-				commentStart--
-			}
-		}
-		starts[i] = commentStart
-	}
-
-	resourceSection.prefix = cloneLines(lines[resourceSection.keyLine+1 : starts[0]])
-	for i, name := range itemNames {
-		end := suffixStart
-		if i+1 < len(starts) {
-			end = starts[i+1]
-		}
-		resourceSection.items = append(resourceSection.items, resourceBlock{
-			name:  name,
-			lines: cloneLines(lines[starts[i]:end]),
-		})
-	}
-	resourceSection.suffix = cloneLines(lines[suffixStart:endLine])
-	return resourceSection, nil
-}
-
-func rewriteResourceSection(lines []string, section resourceSection, blocks []resourceBlock) ([]string, error) {
-	replacement := make([]string, 0, len(lines))
-	keyLine := lines[section.keyLine]
-	if len(blocks) == 0 {
-		updatedKeyLine, err := setSectionLineValue(keyLine, "[]")
-		if err != nil {
-			return nil, err
-		}
-		replacement = append(replacement, updatedKeyLine)
-		replacement = append(replacement, cloneLines(section.suffix)...)
-		return replaceLineRange(lines, section.keyLine, section.endLine, replacement), nil
-	}
-
-	if section.inlineEmpty {
-		updatedKeyLine, err := setSectionLineValue(keyLine, "")
-		if err != nil {
-			return nil, err
-		}
-		keyLine = updatedKeyLine
-	}
-	replacement = append(replacement, keyLine)
-	replacement = append(replacement, cloneLines(section.prefix)...)
-	for i, block := range blocks {
-		blockLines := cloneLines(block.lines)
-		if i == 0 {
-			blockLines = trimLeadingBlankLines(blockLines)
-		}
-		replacement = append(replacement, blockLines...)
-	}
-	replacement = append(replacement, cloneLines(section.suffix)...)
-	return replaceLineRange(lines, section.keyLine, section.endLine, replacement), nil
-}
-
-func marshalResourceBlock(resource Resource, indent string) ([]string, error) {
-	data, err := marshalYAML([]Resource{resource})
-	if err != nil {
-		return nil, err
-	}
-	text := newManifestText(data)
-	lines := cloneLines(text.lines)
-	for i := range lines {
-		lines[i] = indent + lines[i]
-	}
-	return lines, nil
+	return false, nil
 }
 
 func marshalYAML(value any) ([]byte, error) {
@@ -1388,26 +1141,6 @@ func findLineCommentIndex(line string) int {
 	return -1
 }
 
-func sectionLineHasInlineEmpty(line string) bool {
-	commentIndex := findLineCommentIndex(line)
-	if commentIndex >= 0 {
-		line = line[:commentIndex]
-	}
-	colonIndex := strings.Index(line, ":")
-	if colonIndex < 0 {
-		return false
-	}
-	return strings.TrimSpace(line[colonIndex+1:]) == "[]"
-}
-
-func leadingSpaceCount(line string) int {
-	count := 0
-	for count < len(line) && line[count] == ' ' {
-		count++
-	}
-	return count
-}
-
 func isBlankLine(line string) bool {
 	return strings.TrimSpace(line) == ""
 }
@@ -1421,14 +1154,6 @@ func isBlankOrCommentLine(line string) bool {
 	return isBlankLine(line) || isCommentLine(line)
 }
 
-func trimLeadingBlankLines(lines []string) []string {
-	index := 0
-	for index < len(lines) && isBlankLine(lines[index]) {
-		index++
-	}
-	return cloneLines(lines[index:])
-}
-
 func cloneLines(lines []string) []string {
 	if len(lines) == 0 {
 		return nil
@@ -1436,34 +1161,4 @@ func cloneLines(lines []string) []string {
 	cloned := make([]string, len(lines))
 	copy(cloned, lines)
 	return cloned
-}
-
-func cloneBlock(block resourceBlock) resourceBlock {
-	return resourceBlock{
-		name:  block.name,
-		lines: cloneLines(block.lines),
-	}
-}
-
-func cloneBlocks(blocks []resourceBlock) []resourceBlock {
-	if len(blocks) == 0 {
-		return nil
-	}
-	cloned := make([]resourceBlock, len(blocks))
-	for i, block := range blocks {
-		cloned[i] = cloneBlock(block)
-	}
-	return cloned
-}
-
-func equalLines(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

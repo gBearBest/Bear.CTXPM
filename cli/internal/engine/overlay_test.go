@@ -142,8 +142,37 @@ func TestUpdateParentRebuildsLockedChildAndTracksIntegrity(t *testing.T) {
 	root := t.TempDir()
 	parent := manifest.Resource{Name: "parent", Type: "skill", Layout: manifest.LayoutDir, Path: ".ctxpm/dependencies/skills/parent", Entry: "README.md", Version: first, Source: &manifest.Source{Type: "git", URL: upstream, Path: ".", Entry: "README.md"}}
 	child := manifest.Resource{Name: "child", Type: "skill", Layout: manifest.LayoutDir, Path: parent.Path + "/child", Entry: "SKILL.md", Version: first, Source: &manifest.Source{Type: "git", URL: upstream, Path: "child", Entry: "SKILL.md"}}
-	m := &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: []manifest.Resource{parent, child}}
-	writeManifestForTest(t, root, m)
+	rawV1 := `version: 1.0
+project:
+  name: sample
+dependencies:
+  - name: parent
+    type: skill
+    layout: dir
+    path: .ctxpm/dependencies/skills/parent
+    entry: README.md
+    version: ` + first + `
+    source:
+      type: git
+      url: ` + upstream + `
+      path: .
+      entry: README.md
+  - name: child
+    type: skill
+    layout: dir
+    path: .ctxpm/dependencies/skills/parent/child
+    entry: SKILL.md
+    version: ` + first + `
+    source:
+      type: git
+      url: ` + upstream + `
+      path: child
+      entry: SKILL.md
+packages: []
+`
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(rawV1), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	app := New(root)
 	if _, err := app.Install(ctx, InstallOptions{}); err != nil {
 		t.Fatal(err)
@@ -235,7 +264,37 @@ func TestInstallFilteredParentPreservesUnselectedChild(t *testing.T) {
 			root := t.TempDir()
 			parent := manifest.Resource{Name: "parent", Type: "prompt", Layout: manifest.LayoutDir, Path: ".ctxpm/dependencies/prompts/parent", Entry: "README.md", Version: version, Source: &manifest.Source{Type: "git", URL: upstream, Path: ".", Entry: "README.md"}}
 			child := manifest.Resource{Name: "child", Type: "skill", Layout: manifest.LayoutDir, Path: parent.Path + "/child", Entry: "SKILL.md", Version: "unavailable", Source: &manifest.Source{Type: "git", URL: filepath.Join(root, "missing-upstream"), Path: ".", Entry: "SKILL.md"}}
-			writeManifestForTest(t, root, &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: []manifest.Resource{parent, child}})
+			rawV1 := `version: 1.0
+project:
+  name: sample
+dependencies:
+  - name: parent
+    type: prompt
+    layout: dir
+    path: .ctxpm/dependencies/prompts/parent
+    entry: README.md
+    version: ` + version + `
+    source:
+      type: git
+      url: ` + upstream + `
+      path: .
+      entry: README.md
+  - name: child
+    type: skill
+    layout: dir
+    path: .ctxpm/dependencies/prompts/parent/child
+    entry: SKILL.md
+    version: unavailable
+    source:
+      type: git
+      url: ` + filepath.Join(root, "missing-upstream") + `
+      path: .
+      entry: SKILL.md
+packages: []
+`
+			if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(rawV1), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			if tc.exists {
 				p := filepath.Join(root, child.Path, "SKILL.md")
 				if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {

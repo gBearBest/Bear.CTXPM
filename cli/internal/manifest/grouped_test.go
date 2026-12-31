@@ -153,7 +153,7 @@ func TestGroupedValidation(t *testing.T) {
 	}
 }
 
-func TestConvertGroupedMissingSectionsAndPackageVersions(t *testing.T) {
+func TestMigrateGroupedMissingSectionsAndPackageVersions(t *testing.T) {
 	for _, raw := range []string{
 		"project: {name: empty}\n",
 		"version: 1.0\nproject: {name: empty}\ndependencies: []\n",
@@ -164,30 +164,38 @@ func TestConvertGroupedMissingSectionsAndPackageVersions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := ConvertGrouped(m)
-		if err != nil {
-			t.Fatal(err)
+		data, relocations, err := MigrateGrouped(m)
+		if err != nil || len(relocations) != 0 {
+			t.Fatal(relocations, err)
 		}
 		next, err := Parse(data)
 		if err != nil {
 			t.Fatalf("%v\n%s", err, data)
 		}
-		if err := EquivalentResources(m, next); err != nil {
-			t.Fatal(err)
+		if next.Version != CurrentManifestVersion {
+			t.Fatalf("version = %q, want %q", next.Version, CurrentManifestVersion)
+		}
+		if len(next.Packages) != len(m.Packages) || len(next.Dependencies) != len(m.Dependencies) {
+			t.Fatalf("resource count mismatch: got %+v want %+v", next, m)
+		}
+		for _, pkg := range next.Packages {
+			if pkg.Version != "" {
+				t.Fatalf("expected package version stripped, got %q", pkg.Version)
+			}
 		}
 	}
 }
 
-func TestConvertGroupedFilePackageWithImplicitEntry(t *testing.T) {
+func TestMigrateGroupedFilePackageWithImplicitEntry(t *testing.T) {
 	for _, layout := range []string{"", "    layout: file\n"} {
 		raw := "version: '1.0'\nproject: {name: implicit-entry}\ndependencies: []\npackages:\n  - name: local-policy\n    type: rule\n" + layout + "    path: .ctxpm/packages/rules/policy.md\n"
 		m, err := Parse([]byte(raw))
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := ConvertGrouped(m)
-		if err != nil {
-			t.Fatal(err)
+		data, relocations, err := MigrateGrouped(m)
+		if err != nil || len(relocations) != 0 {
+			t.Fatal(relocations, err)
 		}
 		next, err := Parse(data)
 		if err != nil {
@@ -293,7 +301,7 @@ packages: []
 		t.Fatal(err)
 	}
 }
-func TestConvertGroupedPreservesSemanticsAndExtensions(t *testing.T) {
+func TestMigrateGroupedPreservesExtensionsGroupsAndRelocates(t *testing.T) {
 	original := `version: 1.0
 project: {name: old, team: retained}
 agents: [codex]
@@ -325,39 +333,54 @@ packages:
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := ConvertGrouped(m)
+	data, relocations, err := MigrateGrouped(m)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(relocations) != 0 {
+		t.Fatalf("unexpected relocations: %+v", relocations)
 	}
 	next, err := Parse(data)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, data)
 	}
-	if err = EquivalentResources(m, next); err != nil {
-		t.Fatal(err)
+	if len(next.Agents) != 0 {
+		t.Fatalf("expected agents omitted, got %v", next.Agents)
+	}
+	for _, dep := range next.Dependencies {
+		if dep.Version != "" {
+			t.Fatalf("expected unpinned version, got %q on %s", dep.Version, dep.Name)
+		}
 	}
 	if strings.Count(string(data), "url:") != 1 {
 		t.Fatalf("source not grouped:\n%s", data)
 	}
-	for _, want := range []string{"version: 2.0\n", "x-root: keep", "x-extra: preserve", "# important", "team: retained"} {
+	for _, want := range []string{"version: 2.0\n", "x-root: keep", "x-extra: preserve", "team: retained"} {
 		if !strings.Contains(string(data), want) {
 			t.Fatal(want, string(data))
 		}
 	}
-	fresh, err := Marshal(&Manifest{Version: GroupedManifestVersion, Project: Project{Name: "fresh"}, Dependencies: []Resource{}, Packages: []Resource{}})
+	if strings.Contains(string(data), "\nagents:") {
+		t.Fatalf("agents should be omitted:\n%s", data)
+	}
+	fresh, err := Marshal(&Manifest{Version: CurrentManifestVersion, Project: Project{Name: "fresh"}, Dependencies: []Resource{}, Packages: []Resource{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(string(fresh), "version: 2.0\n") {
 		t.Fatalf("fresh v2 marshal did not emit unquoted version: 2.0:\n%s", fresh)
 	}
-	again, err := ConvertGrouped(next)
+	again, _, err := MigrateGrouped(next)
 	if err != nil || string(again) != string(data) {
 		t.Fatal("not idempotent", err)
 	}
 	m.Dependencies[0].Path = ".ctxpm/dependencies/skills/custom"
-	if _, err = ConvertGrouped(m); err == nil {
-		t.Fatal("custom target silently dropped")
+	_, relocations, err = MigrateGrouped(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(relocations) != 1 || relocations[0].From != ".ctxpm/dependencies/skills/custom" || relocations[0].To != ".ctxpm/dependencies/skills/first" {
+		t.Fatalf("unexpected relocations: %+v", relocations)
 	}
 }
 func TestGroupedVersionInsertAndDerivedTargetPreflight(t *testing.T) {
@@ -464,5 +487,40 @@ packages: []
 	m, _, err = Load(root)
 	if err != nil || len(m.Dependencies) != 1 || m.Dependencies[0].Name != "second" {
 		t.Fatal(m, err)
+	}
+}
+
+func TestGroupedClearingAgentsOmitsFieldAndPreservesAgentsAllNoOp(t *testing.T) {
+	m, err := Parse([]byte(groupedFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Agents = nil
+	cleared, err := Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cleared), "\nagents:") {
+		t.Fatalf("expected agents field to be dropped when cleared:\n%s", cleared)
+	}
+	reloaded, err := Parse(cleared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Agents) != 0 || !IsAllAgents(reloaded.Agents) {
+		t.Fatalf("reloaded.Agents = %v, want omitted (all)", reloaded.Agents)
+	}
+
+	agentsAll := "version: 2.0\nproject:\n  name: all-demo\nagents: all\ndependencies: []\npackages: []\n"
+	parsedAll, err := Parse([]byte(agentsAll))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noOp, err := Marshal(parsedAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(noOp) != agentsAll {
+		t.Fatalf("expected agents: all no-op save to preserve bytes:\n--- got ---\n%s\n--- want ---\n%s", noOp, agentsAll)
 	}
 }

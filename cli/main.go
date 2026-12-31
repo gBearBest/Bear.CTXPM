@@ -165,7 +165,6 @@ func runAdd(app *engine.App, args []string) error {
 		"--layout":      true,
 		"--source-type": true,
 		"--source-path": true,
-		"--target-path": true,
 		"--ref":         true,
 		"--entry":       true,
 		"--file":        true,
@@ -178,7 +177,6 @@ func runAdd(app *engine.App, args []string) error {
 	layout := fs.String("layout", "", "Resource layout: file|dir")
 	sourceType := fs.String("source-type", "", "Source type: git|url|archive")
 	sourcePath := fs.String("source-path", "", "Path inside a git repository when it cannot be inferred from the URL")
-	targetPath := fs.String("target-path", "", "Override canonical install path")
 	ref := fs.String("ref", "", "Override git ref")
 	entry := fs.String("entry", "", "Entry filename relative to the resource root")
 	var files stringListFlag
@@ -219,7 +217,6 @@ func runAdd(app *engine.App, args []string) error {
 		Layout:       *layout,
 		SourceType:   *sourceType,
 		SourcePath:   *sourcePath,
-		TargetPath:   *targetPath,
 		Ref:          *ref,
 		Entry:        *entry,
 		Files:        append([]string(nil), files...),
@@ -874,10 +871,10 @@ func runManifest(app *engine.App, args []string) error {
 		if fs.NArg() != 0 {
 			return failf(2, "unexpected capabilities arguments")
 		}
-		return json.NewEncoder(os.Stdout).Encode(engine.ManifestCapabilities{Version: cliVersion(), Schemas: []string{manifest.CurrentManifestVersion, manifest.GroupedManifestVersion}})
+		return json.NewEncoder(os.Stdout).Encode(engine.ManifestCapabilities{Version: cliVersion(), Schemas: []string{manifest.LegacyManifestVersion, manifest.CurrentManifestVersion}})
 	case "migrate":
 		fs := flag.NewFlagSet("manifest migrate", flag.ContinueOnError)
-		target := fs.String("to", manifest.GroupedManifestVersion, "Target manifest schema")
+		target := fs.String("to", manifest.CurrentManifestVersion, "Target manifest schema")
 		dryRun := fs.Bool("dry-run", false, "Preview without writing project files")
 		jsonOutput := fs.Bool("json", false, "Emit JSON output")
 		if err := fs.Parse(args[1:]); err != nil {

@@ -160,7 +160,8 @@ as `type: skill` and `path: skills/{name}`. Resources usually need only `name`
 exceptional resources override the upstream path. Canonical local paths are
 derived, and individual resource versioning and updates stay independent.
 
-Existing projects and new `init` runs retain schema 1.0 until explicitly converted:
+Legacy schema 1.0 manifests can be migrated explicitly after upgrading the
+project-local ctxpm CLI:
 
 ```sh
 ctxpm manifest capabilities --json

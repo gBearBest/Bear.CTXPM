@@ -41,6 +41,13 @@ func ensureManifestVersion(root string, allowMissing bool) error {
 	return err
 }
 
+func requireCurrentManifestSchema(m *manifest.Manifest) error {
+	if m != nil && m.Version != manifest.CurrentManifestVersion {
+		return fmt.Errorf("ctxpm.yaml uses legacy schema %s; run 'ctxpm manifest migrate --to %s' first", m.Version, manifest.CurrentManifestVersion)
+	}
+	return nil
+}
+
 type textResult interface {
 	Text() string
 }
@@ -163,6 +170,11 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 		m = nil
 	default:
 		return nil, err
+	}
+	if m != nil {
+		if err := requireCurrentManifestSchema(m); err != nil {
+			return nil, err
+		}
 	}
 	requestedAgent := strings.TrimSpace(opts.Agent)
 	discovery := detectInitAgent(a.Root, opts.Agent, m)
@@ -352,7 +364,6 @@ type AddOptions struct {
 	Layout       string
 	SourceType   string
 	SourcePath   string
-	TargetPath   string
 	Ref          string
 	Entry        string
 	Files        []string
@@ -399,6 +410,9 @@ func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := requireCurrentManifestSchema(m); err != nil {
+		return nil, err
+	}
 	ctx = withGitFetchScope(ctx)
 	resourceType := strings.TrimSpace(opts.Type)
 	if resourceType == "" {
@@ -416,7 +430,6 @@ func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
 		Layout:       opts.Layout,
 		SourceType:   opts.SourceType,
 		SourcePath:   opts.SourcePath,
-		TargetPath:   opts.TargetPath,
 		Ref:          opts.Ref,
 		Entry:        opts.Entry,
 		Files:        opts.Files,
@@ -432,16 +445,14 @@ func (a *App) Add(ctx context.Context, opts AddOptions) (*AddResult, error) {
 		}
 	}
 	warnings := applyAddSSHPortability(ctx, &detected.Resource, opts.NormalizeURL)
-	if m.Version == manifest.GroupedManifestVersion {
-		if err := manifest.CheckDerivedPath(detected.Resource, "dependency"); err != nil {
-			return nil, err
-		}
-		m.Dependencies = append(m.Dependencies, detected.Resource)
-		if err := m.Validate(); err != nil {
-			return nil, err
-		}
-		m.Dependencies = m.Dependencies[:len(m.Dependencies)-1]
+	if err := manifest.CheckDerivedPath(detected.Resource, "dependency"); err != nil {
+		return nil, err
 	}
+	m.Dependencies = append(m.Dependencies, detected.Resource)
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	m.Dependencies = m.Dependencies[:len(m.Dependencies)-1]
 	if m.HasResource(detected.Name) {
 		return nil, fmt.Errorf("resource %q already exists in ctxpm.yaml", detected.Name)
 	}
@@ -828,26 +839,28 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 		return nil, err
 	}
 	manifestChanged := normalizeSharedEntrypoints(m)
-	for _, candidate := range discoveredCanonical {
-		if m.HasResource(candidate.resource.Name) {
-			continue
-		}
-		switch candidate.kind {
-		case "dependency":
-			m.Dependencies = append(m.Dependencies, candidate.resource)
-		default:
-			m.Packages = append(m.Packages, candidate.resource)
-		}
-		manifestChanged = true
-	}
-	if manifestChanged {
-		sortResources(m.Dependencies)
-		sortResources(m.Packages)
-		if !opts.DryRun {
-			if _, err := manifest.Save(a.Root, m); err != nil {
-				return nil, err
+	if m.Version == manifest.CurrentManifestVersion {
+		for _, candidate := range discoveredCanonical {
+			if m.HasResource(candidate.resource.Name) {
+				continue
 			}
-			manifestChanged = false
+			switch candidate.kind {
+			case "dependency":
+				m.Dependencies = append(m.Dependencies, candidate.resource)
+			default:
+				m.Packages = append(m.Packages, candidate.resource)
+			}
+			manifestChanged = true
+		}
+		if manifestChanged {
+			sortResources(m.Dependencies)
+			sortResources(m.Packages)
+			if !opts.DryRun {
+				if _, err := manifest.Save(a.Root, m); err != nil {
+					return nil, err
+				}
+				manifestChanged = false
+			}
 		}
 	}
 	overlaps, err := resourcePathOverlaps(a.Root, m)
@@ -2080,6 +2093,9 @@ func (a *App) Remove(opts RemoveOptions) (*RemoveResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := requireCurrentManifestSchema(m); err != nil {
+		return nil, err
+	}
 	for _, dep := range m.Dependencies {
 		if dep.Name != opts.Name {
 			continue
@@ -2414,6 +2430,9 @@ func (a *App) Migrate(opts MigrateOptions) (*MigrateResult, error) {
 	}
 	m, manifestPath, err := manifest.Load(a.Root)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireCurrentManifestSchema(m); err != nil {
 		return nil, err
 	}
 	plan, err := collectMigrationCandidates(a.Root, m, m.Project.Name)

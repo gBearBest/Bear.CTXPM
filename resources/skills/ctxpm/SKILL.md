@@ -65,21 +65,18 @@ The same derivation applies to all managed resources: canonical content stays un
 
 Record `ctxpm` as an external `dependency` of type `skill`.
 
-Recommended 1.0 entry:
+Recommended entry:
 
 ```yaml
 dependencies:
-  - name: ctxpm
-    type: skill
-    layout: dir
-    path: .ctxpm/dependencies/skills/ctxpm
-    entry: SKILL.md
-    source:
+  - source:
       type: git
       url: https://github.com/gBearBest/Bear.CTXPM
-      path: resources/skills/ctxpm
-      entry: SKILL.md
       ref: latest
+    type: skill
+    path: resources/skills/{name}
+    resources:
+      - name: ctxpm
 ```
 
 Rules:
@@ -150,36 +147,27 @@ After updating the `ctxpm` release unit, reload the updated skill and run `ctxpm
 
 The complete schema is defined in [`ctxpm-yaml.md`](ctxpm-yaml.md). Read that sibling file before editing `ctxpm.yaml`.
 
-Compact 1.0 example:
+Compact example:
 
 ```yaml
-version: 1.0
+version: 2.0
 
 project:
   name: your-project-name
 
-agents:
-  - codex
-
 dependencies:
-  - name: external-resource
-    type: skill
-    layout: dir
-    path: .ctxpm/dependencies/skills/external-resource
-    entry: SKILL.md
-    source:
+  - source:
       type: git
       url: https://github.com/example/example-ai-resources
-      path: skills/external-resource
-      entry: SKILL.md
-    version: 0123456789abcdef0123456789abcdef01234567
+    type: skill
+    path: skills/{name}
+    resources:
+      - name: external-resource
+        version: 0123456789abcdef0123456789abcdef01234567
 
 packages:
   - name: project-resource
     type: memory
-    layout: dir
-    path: .ctxpm/packages/memories/project-resource
-    entry: MEMORY.md
 ```
 
 Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root-level agent entrypoint filenames (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, `GEMINI.md`, etc.) are symlinks pointing directly to `.ctxpm/AGENTS.md`. Commit `.ctxpm/AGENTS.md`, the tracked bootstrap wrappers (`.ctxpm/ctxpm` and `.ctxpm/ctxpm.cmd`), and the root-level entrypoint symlinks for the declared agents to Git. Their relative targets and self-bootstrapping wrappers allow a fresh clone to expose the instructions and restore dependencies cleanly. Other derived resource compatibility links remain ignored.
@@ -190,7 +178,7 @@ Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root
 
 1. Classify the resource as `dependency` or `package`.
 2. Install the canonical resource root under `.ctxpm/dependencies/` or `.ctxpm/packages/`.
-3. Record the resource in `ctxpm.yaml` (in schema `1.0`, record `layout`, `path`, and `entry`; in schema `2.0`, local paths are derived and `layout`/`entry` are inferred when possible). Do not add a `compatibility` field — paths are derived automatically from `agents`.
+3. Record the resource in `ctxpm.yaml` (local paths are derived automatically, and `layout`/`entry` are inferred when possible). Do not add a `compatibility` field — paths are derived automatically from `agents`.
 4. For dependencies, record `source`, and optionally pin `version` (omitting `version` defaults to floating `latest`).
 5. Repair compatibility exposure paths.
 6. Ensure `.gitignore` includes safe ignore rules for repaired compatibility paths.
@@ -212,19 +200,18 @@ Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root
 3. After installing updates, refresh the managed entrypoint block from the selected ctxpm Release's embedded template.
 4. Only update `ctxpm.yaml` when a recorded resource version actually changed.
 
-## Grouped Manifest Adoption
+## Migrating Legacy 1.0 Manifests
 
-Read the schema 2.0 section of [ctxpm-yaml.md](ctxpm-yaml.md) when a project uses
-`version: 2.0` or requests a compact manifest. Dependencies are grouped by
-source; group `type` and upstream `path` are defaults, resource fields override
-them, and local paths are derived. Keep each resource's version independent.
-Do not expand compact groups during ordinary edits or confuse the new upstream
-`path` with schema 1.0's local `path`.
+`ctxpm.yaml` uses schema `2.0` (dependencies grouped by `source`, derived local
+paths, and independent per-resource versions). Do not expand compact groups
+during ordinary edits.
 
-Use `ctxpm manifest migrate --to 2.0 --dry-run` for a preview and the same command
-without `--dry-run` only after explicit user confirmation. Applying the
-migration relocates non-standard paths, seeds `.ctxpm/state/installed.json`, and
-syncs entrypoints, compatibility links, and `.gitignore`. Check the installed
-CLI's capabilities first; an unsupported lock must be upgraded in `1.0` before
-conversion. Do not silently convert schemas during init/install/update without
-user confirmation.
+Mutating commands (`init`, `add`, `remove`, `migrate`) require schema `2.0`.
+For a legacy `1.0` project, read the migration section of
+[ctxpm-yaml.md](ctxpm-yaml.md), preview with
+`ctxpm manifest migrate --to 2.0 --dry-run`, and apply
+`ctxpm manifest migrate --to 2.0` only after explicit user confirmation.
+Applying the migration relocates non-standard paths, seeds
+`.ctxpm/state/installed.json`, and syncs entrypoints, compatibility links, and
+`.gitignore`. If the installed CLI does not advertise schema `2.0` support,
+upgrade `ctxpm` first.

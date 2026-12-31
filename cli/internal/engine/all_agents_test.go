@@ -21,6 +21,9 @@ func TestInitDefaultAllAgentsEnrollsEveryKnownAgent(t *testing.T) {
 	}
 
 	raw := readFileForTest(t, filepath.Join(root, "ctxpm.yaml"))
+	if !strings.HasPrefix(raw, "version: 2.0\n") {
+		t.Fatalf("ctxpm.yaml should start with version: 2.0:\n%s", raw)
+	}
 	if strings.Contains(raw, "\nagents:") {
 		t.Fatalf("ctxpm.yaml should omit default agents field:\n%s", raw)
 	}
@@ -72,6 +75,13 @@ func TestInitWithAgentAllSwitchesExplicitManifestToAll(t *testing.T) {
 	loaded, _, err := manifest.Load(root)
 	if err != nil {
 		t.Fatalf("manifest.Load() error = %v", err)
+	}
+	raw := readFileForTest(t, filepath.Join(root, "ctxpm.yaml"))
+	if !strings.HasPrefix(raw, "version: 2.0\n") {
+		t.Fatalf("ctxpm.yaml should start with version: 2.0:\n%s", raw)
+	}
+	if strings.Contains(raw, "\nagents:") {
+		t.Fatalf("ctxpm.yaml should omit agents after switching to all:\n%s", raw)
 	}
 	if len(loaded.Agents) != 0 || !manifest.IsAllAgents(loaded.Agents) {
 		t.Fatalf("loaded.Agents = %v, want omitted (all)", loaded.Agents)

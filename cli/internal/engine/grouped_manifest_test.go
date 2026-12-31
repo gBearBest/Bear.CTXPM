@@ -221,8 +221,26 @@ packages: []
 func TestManifestMigrationIsOfflineAndPreservesInstallState(t *testing.T) {
 	root := t.TempDir()
 	r := manifest.Resource{Name: "reviewer", Type: "skill", Layout: "dir", Entry: "SKILL.md", Path: ".ctxpm/dependencies/skills/reviewer", Source: &manifest.Source{Type: "git", URL: "https://unreachable.invalid/repo.git", Path: "skills/reviewer", Entry: "SKILL.md"}, Version: strings.Repeat("a", 40)}
-	m := &manifest.Manifest{Version: "1.0", Project: manifest.Project{Name: "migration"}, Agents: []string{"generic"}, Dependencies: []manifest.Resource{r}, Packages: []manifest.Resource{}}
-	if _, err := manifest.Save(root, m); err != nil {
+	rawV1 := fmt.Sprintf(`version: 1.0
+project:
+  name: migration
+agents:
+  - generic
+dependencies:
+  - name: reviewer
+    type: skill
+    layout: dir
+    path: .ctxpm/dependencies/skills/reviewer
+    entry: SKILL.md
+    source:
+      type: git
+      url: https://unreachable.invalid/repo.git
+      path: skills/reviewer
+      entry: SKILL.md
+    version: %s
+packages: []
+`, r.Version)
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(rawV1), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	app := New(root)
@@ -338,7 +356,25 @@ func TestSchemaCapabilityGuardsOldLockedRelease(t *testing.T) {
 	}
 	root := t.TempDir()
 	r := bundledCtxpmResource(nil, "v9.8.7")
-	if _, err := manifest.Save(root, &manifest.Manifest{Version: "1.0", Project: manifest.Project{Name: "caps"}, Dependencies: []manifest.Resource{r}, Packages: []manifest.Resource{}}); err != nil {
+	rawV1 := `version: 1.0
+project:
+  name: caps
+dependencies:
+  - name: ctxpm
+    type: skill
+    layout: dir
+    path: .ctxpm/dependencies/skills/ctxpm
+    entry: SKILL.md
+    source:
+      type: git
+      url: https://github.com/gBearBest/Bear.CTXPM
+      path: resources/skills/ctxpm
+      ref: latest
+      entry: SKILL.md
+    version: v9.8.7
+packages: []
+`
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(rawV1), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cli := filepath.Join(root, r.Path, "cli/ctxpm")

@@ -42,19 +42,9 @@ func createSkillGitRepo(t *testing.T, files map[string]string) string {
 func initTestProject(t *testing.T, schemaVersion string) (*App, string) {
 	t.Helper()
 	root := t.TempDir()
-	if schemaVersion == manifest.GroupedManifestVersion {
-		content := "version: \"2.0\"\nproject:\n  name: demo\nagents:\n  - generic\ndependencies: []\npackages: []\n"
-		if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		if _, err := manifest.Save(root, &manifest.Manifest{
-			Version: manifest.CurrentManifestVersion,
-			Project: manifest.Project{Name: "demo"},
-			Agents:  []string{"generic"},
-		}); err != nil {
-			t.Fatal(err)
-		}
+	content := "version: \"2.0\"\nproject:\n  name: demo\nagents:\n  - generic\ndependencies: []\npackages: []\n"
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	return New(root), root
 }
@@ -126,7 +116,7 @@ func TestAddMultiSkillRepoSelectionAndListing(t *testing.T) {
 		"skills/gamma/SKILL.md":          "---\nname: gamma-pro\n---\n# Gamma\n",
 		"node_modules/ignored/SKILL.md":  "# Ignored\n",
 	})
-	app, root := initTestProject(t, manifest.GroupedManifestVersion)
+	app, root := initTestProject(t, manifest.CurrentManifestVersion)
 
 	// Without --skill, returns an error listing all discovered skills (excluding node_modules).
 	_, err := app.Add(context.Background(), AddOptions{

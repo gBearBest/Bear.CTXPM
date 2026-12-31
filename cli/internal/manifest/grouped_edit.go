@@ -49,7 +49,7 @@ func suggestedTemplate(r Resource) string {
 }
 func groupFor(r Resource) (dependencyGroup, error) {
 	if r.Source == nil {
-		return dependencyGroup{}, fmt.Errorf("dependency %q has no source; keep schema 1.0 until its source is known", r.Name)
+		return dependencyGroup{}, fmt.Errorf("dependency %q has no source", r.Name)
 	}
 	g := dependencyGroup{Source: sharedSource(*r.Source), Type: r.Type}
 	// source.entry is redundant when the normal entry rule reproduces it.
@@ -153,14 +153,14 @@ func marshalGrouped(m *Manifest) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if original.Version != GroupedManifestVersion {
+		if original.Version != CurrentManifestVersion {
 			return nil, fmt.Errorf("explicit format conversion is required")
 		}
 		if err := yaml.Unmarshal(m.original, &doc); err != nil {
 			return nil, err
 		}
 	} else {
-		doc = *nodeOf(groupedDocument{Version: GroupedManifestVersion, Project: m.Project, Agents: m.Agents, UpdatePolicy: m.UpdatePolicy, Dependencies: []dependencyGroup{}, Packages: []resourceDeclaration{}})
+		doc = *nodeOf(groupedDocument{Version: CurrentManifestVersion, Project: m.Project, Agents: m.Agents, UpdatePolicy: m.UpdatePolicy, Dependencies: []dependencyGroup{}, Packages: []resourceDeclaration{}})
 	}
 	root := &doc
 	if root.Kind == yaml.DocumentNode {
@@ -175,7 +175,18 @@ func marshalGrouped(m *Manifest) ([]byte, error) {
 			desired = versionNode(m.Version)
 		}
 		old := mappingValue(root, pair.key)
-		if old == nil && ((pair.key == "agents" && len(m.Agents) == 0) || (pair.key == "update_policy" && m.UpdatePolicy.Enabled == nil && m.UpdatePolicy.Interval == "" && m.UpdatePolicy.IncludeSelf == nil)) {
+		if pair.key == "agents" {
+			if len(m.Agents) == 0 {
+				if old != nil && (original == nil || len(original.Agents) > 0) {
+					dropNode(root, pair.key)
+				}
+				continue
+			}
+			if old != nil && original != nil && reflect.DeepEqual(original.Agents, m.Agents) {
+				continue
+			}
+		}
+		if old == nil && pair.key == "update_policy" && m.UpdatePolicy.Enabled == nil && m.UpdatePolicy.Interval == "" && m.UpdatePolicy.IncludeSelf == nil {
 			continue
 		}
 		if len(m.original) == 0 && pair.key == "version" {
@@ -520,7 +531,7 @@ type ResourceRelocation struct {
 // - computes relocations for any dependencies or packages at non-standard paths.
 func MigrateGrouped(m *Manifest) ([]byte, []ResourceRelocation, error) {
 	converted := *m
-	converted.Version = GroupedManifestVersion
+	converted.Version = CurrentManifestVersion
 	converted.Agents = nil
 	converted.Entrypoints = nil
 	converted.original = nil
@@ -584,7 +595,7 @@ func MigrateGrouped(m *Manifest) ([]byte, []ResourceRelocation, error) {
 		return nil, nil, err
 	}
 	if len(m.original) > 0 {
-		merged, err := mergeMigratedDocument(m.original, data, m.Version == GroupedManifestVersion)
+		merged, err := mergeMigratedDocument(m.original, data, m.Version == CurrentManifestVersion)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -660,92 +671,9 @@ func mergeMigratedDocument(raw, converted []byte, sourceIsGrouped bool) ([]byte,
 	}
 	dropNode(old, "agents")
 	dropNode(old, "entrypoints")
-	if !sourceIsGrouped || scalarValue(old, "version") != GroupedManifestVersion {
-		putNode(old, "version", versionNode(GroupedManifestVersion))
+	if !sourceIsGrouped || scalarValue(old, "version") != CurrentManifestVersion {
+		putNode(old, "version", versionNode(CurrentManifestVersion))
 	}
-	putNode(old, "dependencies", mappingValue(next, "dependencies"))
-	putNode(old, "packages", mappingValue(next, "packages"))
-	return renderDocumentChanges(raw, old)
-}
-
-// ConvertGrouped is pure: no downloads, file moves or version resolution.
-func ConvertGrouped(m *Manifest) ([]byte, error) {
-	if m.Version == GroupedManifestVersion {
-		return append([]byte(nil), m.original...), nil
-	}
-	converted := *m
-	converted.Version = GroupedManifestVersion
-	converted.original = nil
-	if err := converted.Validate(); err != nil {
-		return nil, err
-	}
-	data, err := Marshal(&converted)
-	if err != nil {
-		return nil, err
-	}
-	parsed, err := Parse(data)
-	if err != nil {
-		return nil, err
-	}
-	if err = EquivalentResources(m, parsed); err != nil {
-		return nil, err
-	}
-	if len(m.original) > 0 {
-		return mergeConvertedDocument(m.original, data)
-	}
-	return data, nil
-}
-func mergeConvertedDocument(raw, converted []byte) ([]byte, error) {
-	var a, b yaml.Node
-	if err := yaml.Unmarshal(raw, &a); err != nil {
-		return nil, err
-	}
-	if err := yaml.Unmarshal(converted, &b); err != nil {
-		return nil, err
-	}
-	old, next := a.Content[0], b.Content[0]
-	for _, section := range []string{"dependencies", "packages"} {
-		originals := map[string]*yaml.Node{}
-		if previous := mappingValue(old, section); previous != nil {
-			for _, item := range previous.Content {
-				originals[scalarValue(item, "name")] = item
-			}
-		}
-		var items []*yaml.Node
-		if section == "dependencies" {
-			for _, group := range mappingValue(next, section).Content {
-				items = append(items, mappingValue(group, "resources").Content...)
-			}
-		} else {
-			items = mappingValue(next, section).Content
-		}
-		for _, item := range items {
-			prev := originals[scalarValue(item, "name")]
-			if prev == nil {
-				continue
-			}
-			item.HeadComment, item.FootComment = prev.HeadComment, prev.FootComment
-			known := map[string]bool{"name": true, "type": true, "path": true, "source": true, "entry": true, "layout": true, "version": true, "compatibility": true}
-			for i := 0; i+1 < len(prev.Content); i += 2 {
-				key, value := prev.Content[i], prev.Content[i+1]
-				if !known[key.Value] {
-					item.Content = append(item.Content, key, value)
-				} else if dest := mappingValue(item, key.Value); dest != nil {
-					dest.HeadComment, dest.LineComment, dest.FootComment = value.HeadComment, value.LineComment, value.FootComment
-				}
-			}
-			if src := mappingValue(prev, "source"); src != nil {
-				for i := 0; i+1 < len(src.Content); i += 2 {
-					switch src.Content[i].Value {
-					case "type", "url", "path", "ref", "entry", "files":
-					default:
-						return nil, fmt.Errorf("resource %q has unknown source field %q; migrate it explicitly first", scalarValue(item, "name"), src.Content[i].Value)
-					}
-				}
-			}
-		}
-	}
-	putNode(old, "version", versionNode(GroupedManifestVersion))
 	putNode(old, "dependencies", mappingValue(next, "dependencies"))
 	putNode(old, "packages", mappingValue(next, "packages"))
 	return renderDocumentChanges(raw, old)

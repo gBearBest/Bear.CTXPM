@@ -18,7 +18,7 @@ import (
 func TestUpdateChecksOnlySelectedDependencies(t *testing.T) {
 	var selected, other atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/selected" {
+		if r.URL.Path == "/selected.md" {
 			selected.Add(1)
 		} else {
 			other.Add(1)
@@ -32,7 +32,7 @@ func TestUpdateChecksOnlySelectedDependencies(t *testing.T) {
 	for _, name := range []string{"selected", "other"} {
 		deps = append(deps, manifest.Resource{Name: name, Type: "rule", Layout: manifest.LayoutFile,
 			Path: ".ctxpm/dependencies/rules/" + name + ".md", Entry: name + ".md",
-			Source: &manifest.Source{Type: "url", URL: server.URL + "/" + name, Entry: name + ".md"}, Version: "sha256:old"})
+			Source: &manifest.Source{Type: "url", URL: server.URL + "/" + name + ".md", Entry: name + ".md"}, Version: "sha256:old"})
 	}
 	writeManifestForTest(t, root, &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, UpdatePolicy: manifest.UpdatePolicy{Enabled: &disabled}, Dependencies: deps})
 	result, err := New(root).Update(context.Background(), UpdateOptions{Names: []string{"selected"}, DryRun: true})
@@ -67,7 +67,7 @@ func TestCheckUpdatesUsesBoundedConcurrencyAndStableOrder(t *testing.T) {
 		name := fmt.Sprintf("rule-%02d", i)
 		deps[i] = manifest.Resource{Name: name, Type: "rule", Layout: manifest.LayoutFile,
 			Path: ".ctxpm/dependencies/rules/" + name + ".md", Entry: name + ".md",
-			Source: &manifest.Source{Type: "url", URL: server.URL + "/" + name, Entry: name + ".md"}}
+			Source: &manifest.Source{Type: "url", URL: server.URL + "/" + name + ".md", Entry: name + ".md"}}
 	}
 	writeManifestForTest(t, root, &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: deps})
 	result, err := New(root).CheckUpdates(context.Background(), CheckUpdatesOptions{Force: true})
@@ -100,7 +100,7 @@ func TestCheckUpdatesInvalidatesChangedManifestAndRetriesFailure(t *testing.T) {
 	root := t.TempDir()
 	dep := manifest.Resource{Name: "rule", Type: "rule", Layout: manifest.LayoutFile,
 		Path: ".ctxpm/dependencies/rules/rule.md", Entry: "rule.md",
-		Source: &manifest.Source{Type: "url", URL: server.URL, Entry: "rule.md"}, Version: "sha256:old"}
+		Source: &manifest.Source{Type: "url", URL: server.URL + "/rule.md", Entry: "rule.md"}, Version: "sha256:old"}
 	m := &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: []manifest.Resource{dep}}
 	writeManifestForTest(t, root, m)
 	app := New(root)
@@ -185,7 +185,7 @@ func TestUpdateReusesRecentCheckAndRefreshOverrides(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); _, _ = w.Write([]byte("content")) }))
 	defer server.Close()
 	root := t.TempDir()
-	dep := manifest.Resource{Name: "rule", Type: "rule", Layout: manifest.LayoutFile, Path: ".ctxpm/dependencies/rules/rule.md", Entry: "rule.md", Source: &manifest.Source{Type: "url", URL: server.URL, Entry: "rule.md"}, Version: "sha256:old"}
+	dep := manifest.Resource{Name: "rule", Type: "rule", Layout: manifest.LayoutFile, Path: ".ctxpm/dependencies/rules/rule.md", Entry: "rule.md", Source: &manifest.Source{Type: "url", URL: server.URL + "/rule.md", Entry: "rule.md"}, Version: "sha256:old"}
 	writeManifestForTest(t, root, &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: []manifest.Resource{dep}})
 	app := New(root)
 	if _, err := app.CheckUpdates(context.Background(), CheckUpdatesOptions{Force: true}); err != nil {
@@ -245,8 +245,37 @@ func TestNestedResourceUpdateProtectsParentAndAllowsChild(t *testing.T) {
 	root := t.TempDir()
 	parent := manifest.Resource{Name: "parent", Type: "prompt", Layout: manifest.LayoutDir, Path: ".ctxpm/dependencies/prompts/parent", Entry: "README.md", Source: &manifest.Source{Type: "git", URL: "https://github.com/example/repo", Path: ".", Entry: "README.md"}, Version: "old"}
 	child := manifest.Resource{Name: "child", Type: "rule", Layout: manifest.LayoutFile, Path: parent.Path + "/child.md", Entry: "child.md", Source: &manifest.Source{Type: "url", URL: server.URL, Entry: "child.md"}, Version: "sha256:old"}
-	m := &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: []manifest.Resource{parent, child}}
-	writeManifestForTest(t, root, m)
+	m := &manifest.Manifest{Version: manifest.LegacyManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: []manifest.Resource{parent, child}}
+	rawV1 := `version: 1.0
+project:
+  name: sample
+dependencies:
+  - name: parent
+    type: prompt
+    layout: dir
+    path: .ctxpm/dependencies/prompts/parent
+    entry: README.md
+    version: old
+    source:
+      type: git
+      url: https://github.com/example/repo
+      path: .
+      entry: README.md
+  - name: child
+    type: rule
+    layout: file
+    path: .ctxpm/dependencies/prompts/parent/child.md
+    entry: child.md
+    version: sha256:old
+    source:
+      type: url
+      url: ` + server.URL + `
+      entry: child.md
+packages: []
+`
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(rawV1), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(root, parent.Path), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +308,7 @@ func TestNestedResourceUpdateProtectsParentAndAllowsChild(t *testing.T) {
 func TestUpdateRecordsCompletedDependencyBeforeLaterFailure(t *testing.T) {
 	var second atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/second" && second.Add(1) > 1 {
+		if r.URL.Path == "/second.md" && second.Add(1) > 1 {
 			http.Error(w, "failure", http.StatusServiceUnavailable)
 			return
 		}
@@ -289,7 +318,7 @@ func TestUpdateRecordsCompletedDependencyBeforeLaterFailure(t *testing.T) {
 	root := t.TempDir()
 	deps := make([]manifest.Resource, 0, 3)
 	for _, name := range []string{"first", "second", "third"} {
-		deps = append(deps, manifest.Resource{Name: name, Type: "rule", Layout: manifest.LayoutFile, Path: ".ctxpm/dependencies/rules/" + name + ".md", Entry: name + ".md", Source: &manifest.Source{Type: "url", URL: server.URL + "/" + name, Entry: name + ".md"}, Version: "sha256:old"})
+		deps = append(deps, manifest.Resource{Name: name, Type: "rule", Layout: manifest.LayoutFile, Path: ".ctxpm/dependencies/rules/" + name + ".md", Entry: name + ".md", Source: &manifest.Source{Type: "url", URL: server.URL + "/" + name + ".md", Entry: name + ".md"}, Version: "sha256:old"})
 	}
 	writeManifestForTest(t, root, &manifest.Manifest{Version: manifest.CurrentManifestVersion, Project: manifest.Project{Name: "sample"}, Dependencies: deps})
 	result, err := New(root).Update(context.Background(), UpdateOptions{All: true})

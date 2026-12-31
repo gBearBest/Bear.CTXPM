@@ -26,7 +26,7 @@ ctxpm --version
 
 ## init
 
-Initialize the current directory as a CTXPM project. Creates `ctxpm.yaml`, `.ctxpm/AGENTS.md`, the tracked bootstrap wrappers (`.ctxpm/ctxpm` and `.ctxpm/ctxpm.cmd`), root-level entrypoint symlinks, `.gitignore` rules, and installs the bundled `ctxpm` skill.
+Initialize the current directory as a CTXPM project. Creates `ctxpm.yaml` (schema `2.0`), `.ctxpm/AGENTS.md`, the tracked bootstrap wrappers (`.ctxpm/ctxpm` and `.ctxpm/ctxpm.cmd`), root-level entrypoint symlinks, `.gitignore` rules, and installs the bundled `ctxpm` skill.
 
 ```
 ctxpm init [--agent <profile>] [--project-name <name>] [--force] [--dry-run]
@@ -59,7 +59,6 @@ ctxpm add <source-url|owner/repo[@skill]> [--type <type>] [options]
 | `--layout` | Resource layout: `file` or `dir`. Inferred when omitted. |
 | `--source-type` | Source type: `git`, `url`, `archive`. Inferred from URL when omitted. |
 | `--source-path` | Path inside a git repository when it cannot be inferred from the URL. |
-| `--target-path` | Override the canonical install path under `.ctxpm/dependencies/`. |
 | `--ref` | Override git ref (branch, tag, or commit SHA). |
 | `--entry` | Entry filename relative to the resource root. |
 | `--file` | Relative file path for multi-file URL resources; repeat to add more files. |
@@ -344,10 +343,9 @@ must already have an installed CLI advertising 2.0 support (and matching the
 project's lock when pinned). Resolve unknown dependency sources or target
 conflicts before conversion.
 
-Existing 1.0 projects retain their schema during ordinary commands, and `init`
-continues to initialize 1.0. Upgrade the project CLI before explicitly converting.
-In 2.0, `add` reuses matching source groups and derives the local target;
-nonstandard `--target-path` is rejected before installation. Its legacy behavior
-remains available for 1.0. `install --only`, `update <name>`, and `remove <name>`
-still operate on individual resources. Runtime JSON `path` fields remain local
-paths even though YAML resource `path` in 2.0 means an upstream override.
+`ctxpm.yaml` uses schema `2.0`. Mutating commands (`init`, `add`, `remove`,
+`migrate`) require migrating any legacy `1.0` manifest first. `add` reuses
+matching source groups and derives the local target. `install --only`,
+`update <name>`, and `remove <name>` operate on individual resources. Runtime
+JSON `path` fields report local paths even though YAML resource `path` means an
+upstream override.

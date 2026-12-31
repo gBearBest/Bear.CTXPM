@@ -46,7 +46,7 @@ func Parse(data []byte) (*Manifest, error) {
 		return nil, err
 	}
 	if header.Version == "" {
-		header.Version = CurrentManifestVersion
+		header.Version = LegacyManifestVersion
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -59,13 +59,13 @@ func Parse(data []byte) (*Manifest, error) {
 	}
 	m := &Manifest{}
 	switch header.Version {
-	case CurrentManifestVersion:
+	case LegacyManifestVersion:
 		if len(doc.Content) > 0 {
 			if err := doc.Content[0].Decode(m); err != nil {
 				return nil, err
 			}
 		}
-	case GroupedManifestVersion:
+	case CurrentManifestVersion:
 		var d groupedDocument
 		if len(doc.Content) > 0 {
 			if err := doc.Content[0].Decode(&d); err != nil {
@@ -328,7 +328,7 @@ func CheckDerivedPath(r Resource, kind string) error {
 		return err
 	}
 	if filepath.ToSlash(r.Path) != expected {
-		return fmt.Errorf("resource %q local path %q cannot be represented in schema 2.0 (derived path %q); keep schema 1.0 or organize the resource first", r.Name, r.Path, expected)
+		return fmt.Errorf("resource %q local path %q does not match derived path %q", r.Name, r.Path, expected)
 	}
 	return nil
 }
@@ -376,14 +376,14 @@ func scalarValue(n *yaml.Node, key string) string {
 }
 func strptr(s string) *string { return &s }
 
-// Marshal preserves the original schema and group declarations. Full execution
-// resources are reconciled with their original nodes, never serialized as v2.
+// Marshal preserves the schema 2.0 group declarations. Full execution
+// resources are reconciled with their original nodes.
 func Marshal(m *Manifest) ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
-	if m.Version != GroupedManifestVersion {
-		return marshalManifest(m)
+	if m.Version != CurrentManifestVersion {
+		return nil, fmt.Errorf("ctxpm.yaml uses legacy schema %s; run 'ctxpm manifest migrate --to %s' first", m.Version, CurrentManifestVersion)
 	}
 	return marshalGrouped(m)
 }

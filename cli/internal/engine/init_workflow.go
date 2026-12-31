@@ -94,9 +94,6 @@ func detectAgentFromManifest(m *manifest.Manifest) string {
 // Existing canonical resources keep their location. Resources being relocated
 // must use the same derived destination that the grouped manifest will record.
 func prepareGroupedMigration(m *manifest.Manifest, candidates []discoveredResource) error {
-	if m.Version != manifest.GroupedManifestVersion {
-		return nil
-	}
 	for i := range candidates {
 		candidate := &candidates[i]
 		if !candidate.requiresMigration || m.HasResource(candidate.resource.Name) {
@@ -114,9 +111,6 @@ func prepareGroupedMigration(m *manifest.Manifest, candidates []discoveredResour
 // Marshal a prospective manifest before moving any content or creating links.
 // Besides collisions, this checks that all declarations can be saved losslessly.
 func preflightGroupedMigration(m *manifest.Manifest, candidates []discoveredResource) error {
-	if m.Version != manifest.GroupedManifestVersion {
-		return nil
-	}
 	next := *m
 	next.Dependencies = append([]manifest.Resource(nil), m.Dependencies...)
 	next.Packages = append([]manifest.Resource(nil), m.Packages...)
@@ -165,7 +159,7 @@ func scanAndMigrateResources(root string, m *manifest.Manifest, projectName stri
 			}
 			continue
 		}
-		if m.Version == manifest.GroupedManifestVersion && candidate.requiresMigration && resourcePathExists(root, candidate.resource.Path) {
+		if candidate.requiresMigration && resourcePathExists(root, candidate.resource.Path) {
 			plan.unresolved = append(plan.unresolved, fmt.Sprintf("%s: canonical path %s already exists", candidate.original, candidate.resource.Path))
 			continue
 		}
@@ -391,21 +385,13 @@ func discoverTypedResourceDir(root, relDir, resourceType string, packageOwned bo
 
 func discoverCanonicalResources(root string) ([]discoveredResource, error) {
 	candidates := []discoveredResource{}
-	for _, candidate := range []struct {
-		kind string
-		root string
-	}{
-		{kind: "package", root: ".ctxpm/packages"},
-		{kind: "dependency", root: ".ctxpm/dependencies"},
-	} {
-		for _, resourceType := range manifest.SupportedTypes() {
-			relDir := filepath.ToSlash(filepath.Join(candidate.root, manifest.TypeDir(resourceType)))
-			discovered, err := discoverCanonicalResourceDir(root, relDir, resourceType, candidate.kind)
-			if err != nil {
-				return nil, err
-			}
-			candidates = append(candidates, discovered...)
+	for _, resourceType := range manifest.SupportedTypes() {
+		relDir := filepath.ToSlash(filepath.Join(".ctxpm/packages", manifest.TypeDir(resourceType)))
+		discovered, err := discoverCanonicalResourceDir(root, relDir, resourceType, "package")
+		if err != nil {
+			return nil, err
 		}
+		candidates = append(candidates, discovered...)
 	}
 	return candidates, nil
 }

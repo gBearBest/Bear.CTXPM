@@ -428,7 +428,7 @@ Create or update `ctxpm.yaml` with at least:
 
 Follow these rules:
 
-- `version` is `1.0` (or `2.0` for grouped manifests; `ctxpm init` initializes `1.0`).
+- `version` is `2.0` (`ctxpm init` initializes schema `2.0`).
 - `project.name` uses the project name or root directory name.
 - `agents` is optional and defaults to `all` recognized agents when omitted (or can list specific agent profiles).
 - `dependencies` records external resources.
@@ -444,13 +444,10 @@ Install the complete format document as the `ctxpm` skill companion file at `.ct
 Reference template for `ctxpm.yaml`:
 
 ```yaml
-version: 1.0
+version: 2.0
 
 project:
   name: your-project-name
-
-agents:
-  - codex
 
 update_policy:
   enabled: true
@@ -464,59 +461,51 @@ packages: []
 
 Complete `dependencies` and `packages` based on the actual scan results.
 
-For external dependencies with a known GitHub or URL source, include `source` and `version`.
-For Git dependencies, `source` locates the upstream resource root and `version` records the most recent commit SHA that changed that resource root at or before the installed checkout.
+For external dependencies with a known GitHub or URL source, group entries by `source` and optionally pin `version` on individual resources (omitting `version` tracks floating `latest`).
+For Git dependencies, `source` locates the upstream repository and `version` records the most recent commit SHA that changed that resource root at or before the installed checkout.
 
 Git dependency example:
 
 ```yaml
 dependencies:
-  - name: example-skill
-    type: skill
-    layout: dir
-    path: .ctxpm/dependencies/skills/example-skill
-    entry: SKILL.md
-    source:
+  - source:
       type: git
       url: https://github.com/example/example-ai-resources
-      path: skills/example-skill
-      entry: SKILL.md
-    version: 0123456789abcdef0123456789abcdef01234567
+    type: skill
+    path: skills/{name}
+    resources:
+      - name: example-skill
+        version: 0123456789abcdef0123456789abcdef01234567
 ```
 
 Direct URL dependency example:
 
 ```yaml
 dependencies:
-  - name: example-rule
-    type: rule
-    layout: file
-    path: .ctxpm/dependencies/rules/example-rule.md
-    entry: example-rule.md
-    source:
+  - source:
       type: url
       url: https://example.com/ai/rules/example-rule.md
-      entry: example-rule.md
-    version: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    type: rule
+    resources:
+      - name: example-rule
+        version: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
 Multi-file URL dependency example:
 
 ```yaml
 dependencies:
-  - name: reviewer
-    type: skill
-    layout: dir
-    path: .ctxpm/dependencies/skills/reviewer
-    entry: SKILL.md
-    source:
+  - source:
       type: url
       url: https://example.com/ai/reviewer/
       files:
         - SKILL.md
         - rules/review.md
       entry: SKILL.md
-    version: sha256tree:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+    type: skill
+    resources:
+      - name: reviewer
+        version: sha256tree:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
 ```
 
 ### 5.8 Write the Shared Root Markdown Entrypoint File
@@ -563,7 +552,7 @@ At minimum, this step must:
    - On Windows-like shell environments, the project-local directory may also include sibling helper launchers such as `ctxpm.exe` and `ctxpm.cmd`, but `.ctxpm/dependencies/skills/ctxpm/cli/ctxpm` remains the canonical launcher path for the protocol-managed installation.
 5. Immediately create compatibility symlinks in every confirmed agent's default skill discovery directories, such as `.agents/skills/ctxpm`, so each agent can discover the skill from its normal skill or slash-command UI.
 6. Record `ctxpm` in `ctxpm.yaml` as an external `dependency` of type `skill`.
-7. Record the full skill directory as a directory resource root, with `layout: dir`, `path: .ctxpm/dependencies/skills/ctxpm`, and `entry: SKILL.md`.
+7. Register `ctxpm` under a grouped `source` (`source.type: git`, `source.url: https://github.com/gBearBest/Bear.CTXPM`, `source.ref: latest`, `type: skill`, `path: resources/skills/{name}`, `resources: [{name: ctxpm}]`) so the local path (`.ctxpm/dependencies/skills/ctxpm`), `layout: dir`, and `entry: SKILL.md` are derived automatically.
 8. When the bundled source is described explicitly, prefer `source.type: git`, `source.ref: latest`, `source.path: resources/skills/ctxpm`, and `source.entry: SKILL.md`; installation is still resolved from the locked Release binary rather than directly from this moving ref.
 9. Do not add a `compatibility` field — paths are derived automatically from the declared `agents`.
 10. Ensure the generated `SKILL.md` contains a compact `ctxpm.yaml` format reference and points to the sibling `ctxpm-yaml.md` companion document.
@@ -731,18 +720,19 @@ Prefer the project-local CLI for fixed initialization steps first, then identify
 
 Your goal is not to "generate a pile of new formats", but to make this project from now on have a unified, clear AI resource management structure that other AI agents can continue to take over.
 
-## Optional grouped manifest adoption
+## Migrating from Schema 1.0
 
-Project initialization retains schema 1.0. After installing a Release CLI that
-supports grouped schema 2.0, inspect `ctxpm manifest capabilities --json`, preview
-with `ctxpm manifest migrate --to 2.0 --dry-run`, and apply the conversion only when
-the user requests it. The project-local CLI must match the locked Release (when
-pinned) and advertise support. Conversion performs no network fetches; when applied,
-it omits `agents` (enrolling all recognized agents and syncing entrypoints,
+`ctxpm.yaml` uses schema `2.0` (group-level `source`/`type`/`path` declarations,
+per-resource overrides and versions, and derived local paths). Mutating commands
+(`init`, `add`, `remove`, `migrate`) require migrating legacy `1.0` manifests
+first. Inspect `ctxpm manifest capabilities --json`, preview with
+`ctxpm manifest migrate --to 2.0 --dry-run`, and apply
+`ctxpm manifest migrate --to 2.0` only when the user requests it. The
+project-local CLI must match the locked Release (when pinned) and advertise
+schema `2.0` support. Conversion performs no network fetches; when applied, it
+omits `agents` (enrolling all recognized agents and syncing entrypoints,
 compatibility links, and `.gitignore`), unpins dependencies to omitted (`latest`)
 while seeding `.ctxpm/state/installed.json` from previous concrete versions, and
-relocates non-standard local paths to their derived schema 2.0 paths (after
+relocates non-standard local paths to their derived schema `2.0` paths (after
 preflight collision checks). Unknown dependency sources and target collisions must
-still be resolved before conversion. Schema 2.0 uses group-level source/type/path
-declarations, per-resource overrides and versions, and derived local paths. Read the
-bundled `ctxpm-yaml.md` for details.
+be resolved before conversion. Read the bundled `ctxpm-yaml.md` for details.

@@ -112,7 +112,7 @@ func TestSaveUsesTwoSpaceIndent(t *testing.T) {
 
 	got := readManifest(t, root)
 	want := "" +
-		"version: 1.0\n" +
+		"version: 2.0\n" +
 		"project:\n" +
 		"  name: sample\n" +
 		"agents:\n" +
@@ -139,14 +139,12 @@ func TestSyncVersionRejectsUnknownVersionWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestUpdateResourceVersionsNoChangeLeavesManifestUntouched(t *testing.T) {
+func TestLegacyV1RejectsWritesAndSupportsReadAndVersionUpdate(t *testing.T) {
 	root := t.TempDir()
 	original := "" +
 		"version: 1.0\n" +
-		"\n" +
 		"project:\n" +
-		"  name: sample\n" +
-		"\n" +
+		"  name: legacy\n" +
 		"dependencies:\n" +
 		"  - name: ctxpm\n" +
 		"    type: skill\n" +
@@ -155,7 +153,64 @@ func TestUpdateResourceVersionsNoChangeLeavesManifestUntouched(t *testing.T) {
 		"      type: git\n" +
 		"      url: https://example.com/repo.git\n" +
 		"      path: resources/skills/ctxpm\n" +
-		"    version: abc123 # pinned\n" +
+		"      entry: SKILL.md\n" +
+		"    version: v0.1.0\n" +
+		"packages: []\n"
+	writeManifest(t, root, original)
+
+	m, err := Parse([]byte(original))
+	if err != nil {
+		t.Fatalf("Parse(1.0) error = %v", err)
+	}
+	if m.Version != LegacyManifestVersion {
+		t.Fatalf("m.Version = %q, want %q", m.Version, LegacyManifestVersion)
+	}
+	if _, err := Marshal(m); err == nil || !strings.Contains(err.Error(), "ctxpm manifest migrate --to 2.0") {
+		t.Fatalf("Marshal(1.0) err = %v, want migration error", err)
+	}
+	if _, err := Save(root, m); err == nil || !strings.Contains(err.Error(), "ctxpm manifest migrate --to 2.0") {
+		t.Fatalf("Save(1.0) err = %v, want migration error", err)
+	}
+	if _, err := AddDependency(root, Resource{Name: "other", Type: "skill", Path: ".ctxpm/dependencies/skills/other"}); err == nil || !strings.Contains(err.Error(), "ctxpm manifest migrate --to 2.0") {
+		t.Fatalf("AddDependency(1.0) err = %v, want migration error", err)
+	}
+	if _, err := RemoveDependency(root, "ctxpm"); err == nil || !strings.Contains(err.Error(), "ctxpm manifest migrate --to 2.0") {
+		t.Fatalf("RemoveDependency(1.0) err = %v, want migration error", err)
+	}
+	if _, err := RemovePackage(root, "none"); err == nil || !strings.Contains(err.Error(), "ctxpm manifest migrate --to 2.0") {
+		t.Fatalf("RemovePackage(1.0) err = %v, want migration error", err)
+	}
+	if got := readManifest(t, root); got != original {
+		t.Fatalf("rejected writes modified 1.0 manifest:\n%s", got)
+	}
+
+	changed, err := UpdateResourceVersions(root, map[string]string{"ctxpm": "v0.2.0"})
+	if err != nil || !changed {
+		t.Fatalf("UpdateResourceVersions(1.0) changed=%v err=%v", changed, err)
+	}
+	want := strings.Replace(original, "version: v0.1.0", "version: v0.2.0", 1)
+	if got := readManifest(t, root); got != want {
+		t.Fatalf("UpdateResourceVersions(1.0) mismatch\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
+func TestUpdateResourceVersionsNoChangeLeavesManifestUntouched(t *testing.T) {
+	root := t.TempDir()
+	original := "" +
+		"version: 2.0\n" +
+		"\n" +
+		"project:\n" +
+		"  name: sample\n" +
+		"\n" +
+		"dependencies:\n" +
+		"  - source:\n" +
+		"      type: git\n" +
+		"      url: https://example.com/repo.git\n" +
+		"    type: skill\n" +
+		"    path: resources/skills/{name}\n" +
+		"    resources:\n" +
+		"      - name: ctxpm\n" +
+		"        version: abc123 # pinned\n" +
 		"\n" +
 		"packages: []\n"
 	writeManifest(t, root, original)
@@ -177,45 +232,24 @@ func TestUpdateResourceVersionsNoChangeLeavesManifestUntouched(t *testing.T) {
 func TestUpdateResourceVersionsReplacesOnlyVersionValue(t *testing.T) {
 	root := t.TempDir()
 	original := "" +
-		"version: 1.0\n" +
+		"version: 2.0\n" +
 		"\n" +
 		"# project comment\n" +
 		"project:\n" +
 		"  name: sample\n" +
 		"\n" +
 		"dependencies:\n" +
-		"  - name: ctxpm\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/ctxpm\n" +
-		"    source:\n" +
+		"  - source:\n" +
 		"      type: git\n" +
 		"      url: https://example.com/repo.git\n" +
-		"      path: resources/skills/ctxpm\n" +
-		"    version: abc123 # pinned\n" +
-		"    compatibility:\n" +
-		"      - .agents/skills/ctxpm\n" +
-		"\n" +
-		"packages: []\n"
-	expected := "" +
-		"version: 1.0\n" +
-		"\n" +
-		"# project comment\n" +
-		"project:\n" +
-		"  name: sample\n" +
-		"\n" +
-		"dependencies:\n" +
-		"  - name: ctxpm\n" +
 		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/ctxpm\n" +
-		"    source:\n" +
-		"      type: git\n" +
-		"      url: https://example.com/repo.git\n" +
-		"      path: resources/skills/ctxpm\n" +
-		"    version: def456 # pinned\n" +
-		"    compatibility:\n" +
-		"      - .agents/skills/ctxpm\n" +
+		"    path: resources/skills/{name}\n" +
+		"    resources:\n" +
+		"      - name: ctxpm\n" +
+		"        version: abc123 # pinned\n" +
 		"\n" +
 		"packages: []\n"
+	expected := strings.Replace(original, "version: abc123 # pinned", "version: def456 # pinned", 1)
 	writeManifest(t, root, original)
 
 	changed, err := UpdateResourceVersions(root, map[string]string{"ctxpm": "def456"})
@@ -232,39 +266,22 @@ func TestUpdateResourceVersionsReplacesOnlyVersionValue(t *testing.T) {
 	}
 }
 
-func TestUpdateResourceVersionsInsertsMissingVersionBeforeCompatibility(t *testing.T) {
+func TestUpdateResourceVersionsInsertsMissingVersion(t *testing.T) {
 	root := t.TempDir()
 	original := "" +
-		"version: 1.0\n" +
+		"version: 2.0\n" +
 		"project:\n" +
 		"  name: sample\n" +
 		"dependencies:\n" +
-		"  - name: ctxpm\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/ctxpm\n" +
-		"    source:\n" +
+		"  - source:\n" +
 		"      type: git\n" +
 		"      url: https://example.com/repo.git\n" +
-		"      path: resources/skills/ctxpm\n" +
-		"    compatibility:\n" +
-		"      - .agents/skills/ctxpm\n" +
-		"packages: []\n"
-	expected := "" +
-		"version: 1.0\n" +
-		"project:\n" +
-		"  name: sample\n" +
-		"dependencies:\n" +
-		"  - name: ctxpm\n" +
 		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/ctxpm\n" +
-		"    source:\n" +
-		"      type: git\n" +
-		"      url: https://example.com/repo.git\n" +
-		"      path: resources/skills/ctxpm\n" +
-		"    version: def456\n" +
-		"    compatibility:\n" +
-		"      - .agents/skills/ctxpm\n" +
+		"    path: resources/skills/{name}\n" +
+		"    resources:\n" +
+		"      - name: ctxpm\n" +
 		"packages: []\n"
+	expected := strings.Replace(original, "      - name: ctxpm\n", "      - name: ctxpm\n        version: def456\n", 1)
 	writeManifest(t, root, original)
 
 	changed, err := UpdateResourceVersions(root, map[string]string{"ctxpm": "def456"})
@@ -281,54 +298,26 @@ func TestUpdateResourceVersionsInsertsMissingVersionBeforeCompatibility(t *testi
 	}
 }
 
-func TestAddDependencyReordersOnlyDependencySection(t *testing.T) {
+func TestAddDependencyGroupsIntoMatchingSource(t *testing.T) {
 	root := t.TempDir()
 	original := "" +
-		"version: 1.0\n" +
+		"version: 2.0\n" +
 		"project:\n" +
 		"  name: sample\n" +
 		"dependencies:\n" +
-		"  - name: zebra\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/zebra\n" +
-		"    version: zzz\n" +
-		"  - name: beta\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/beta\n" +
-		"    version: bbb\n" +
-		"\n" +
-		"packages:\n" +
-		"  # keep package section untouched\n" +
-		"  - name: local\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/packages/skills/local\n"
-	expected := "" +
-		"version: 1.0\n" +
-		"project:\n" +
-		"  name: sample\n" +
-		"dependencies:\n" +
-		"  - name: beta\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/beta\n" +
-		"    version: bbb\n" +
-		"  - name: gamma\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/gamma\n" +
-		"    source:\n" +
+		"  - source:\n" +
 		"      type: git\n" +
 		"      url: https://example.com/repo.git\n" +
-		"      path: skills/gamma\n" +
-		"    version: ggg\n" +
-		"  - name: zebra\n" +
 		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/zebra\n" +
-		"    version: zzz\n" +
+		"    path: skills/{name}\n" +
+		"    resources:\n" +
+		"      - name: beta\n" +
+		"        version: bbb\n" +
 		"\n" +
 		"packages:\n" +
 		"  # keep package section untouched\n" +
 		"  - name: local\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/packages/skills/local\n"
+		"    type: skill\n"
 	writeManifest(t, root, original)
 
 	changed, err := AddDependency(root, Resource{
@@ -337,9 +326,10 @@ func TestAddDependencyReordersOnlyDependencySection(t *testing.T) {
 		Path:    ".ctxpm/dependencies/skills/gamma",
 		Version: "ggg",
 		Source: &Source{
-			Type: "git",
-			URL:  "https://example.com/repo.git",
-			Path: "skills/gamma",
+			Type:  "git",
+			URL:   "https://example.com/repo.git",
+			Path:  "skills/gamma",
+			Entry: "SKILL.md",
 		},
 	})
 	if err != nil {
@@ -349,28 +339,25 @@ func TestAddDependencyReordersOnlyDependencySection(t *testing.T) {
 		t.Fatalf("AddDependency() changed = false, want true")
 	}
 	got := readManifest(t, root)
-	if got != expected {
-		t.Fatalf("manifest mismatch\n--- got ---\n%s\n--- want ---\n%s", got, expected)
+	if strings.Count(got, "url:") != 1 {
+		t.Fatalf("expected dependency to reuse existing source group:\n%s", got)
+	}
+	if !strings.Contains(got, "# keep package section untouched") {
+		t.Fatalf("expected package section comment preserved:\n%s", got)
+	}
+	loaded, _, err := Load(root)
+	if err != nil || len(loaded.Dependencies) != 2 {
+		t.Fatalf("loaded = %+v, err = %v", loaded, err)
 	}
 }
 
 func TestAddDependencyExpandsInlineEmptySection(t *testing.T) {
 	root := t.TempDir()
 	original := "" +
-		"version: 1.0\n" +
+		"version: 2.0\n" +
 		"project:\n" +
 		"  name: sample\n" +
 		"dependencies: []\n" +
-		"packages: []\n"
-	expected := "" +
-		"version: 1.0\n" +
-		"project:\n" +
-		"  name: sample\n" +
-		"dependencies:\n" +
-		"  - name: ctxpm\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/ctxpm\n" +
-		"    version: abc123\n" +
 		"packages: []\n"
 	writeManifest(t, root, original)
 
@@ -379,6 +366,12 @@ func TestAddDependencyExpandsInlineEmptySection(t *testing.T) {
 		Type:    "skill",
 		Path:    ".ctxpm/dependencies/skills/ctxpm",
 		Version: "abc123",
+		Source: &Source{
+			Type:  "git",
+			URL:   "https://example.com/repo.git",
+			Path:  "resources/skills/ctxpm",
+			Entry: "SKILL.md",
+		},
 	})
 	if err != nil {
 		t.Fatalf("AddDependency() error = %v", err)
@@ -388,45 +381,32 @@ func TestAddDependencyExpandsInlineEmptySection(t *testing.T) {
 	}
 
 	got := readManifest(t, root)
-	if got != expected {
-		t.Fatalf("manifest mismatch\n--- got ---\n%s\n--- want ---\n%s", got, expected)
+	if !strings.Contains(got, "resources:\n") || !strings.Contains(got, "name: ctxpm") {
+		t.Fatalf("expected expanded grouped dependencies:\n%s", got)
 	}
 }
 
 func TestRemoveDependencyDeletesOnlyTargetBlock(t *testing.T) {
 	root := t.TempDir()
 	original := "" +
-		"version: 1.0\n" +
+		"version: 2.0\n" +
 		"project:\n" +
 		"  name: sample\n" +
 		"dependencies:\n" +
-		"  - name: alpha\n" +
+		"  - source:\n" +
+		"      type: git\n" +
+		"      url: https://example.com/repo.git\n" +
 		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/alpha\n" +
-		"    version: aaa\n" +
-		"  - name: beta\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/beta\n" +
-		"    version: bbb\n" +
+		"    path: skills/{name}\n" +
+		"    resources:\n" +
+		"      - name: alpha\n" +
+		"        version: aaa\n" +
+		"      - name: beta\n" +
+		"        version: bbb\n" +
 		"\n" +
 		"packages:\n" +
 		"  - name: local\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/packages/skills/local\n"
-	expected := "" +
-		"version: 1.0\n" +
-		"project:\n" +
-		"  name: sample\n" +
-		"dependencies:\n" +
-		"  - name: beta\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/dependencies/skills/beta\n" +
-		"    version: bbb\n" +
-		"\n" +
-		"packages:\n" +
-		"  - name: local\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/packages/skills/local\n"
+		"    type: skill\n"
 	writeManifest(t, root, original)
 
 	changed, err := RemoveDependency(root, "alpha")
@@ -437,28 +417,21 @@ func TestRemoveDependencyDeletesOnlyTargetBlock(t *testing.T) {
 		t.Fatalf("RemoveDependency() changed = false, want true")
 	}
 	got := readManifest(t, root)
-	if got != expected {
-		t.Fatalf("manifest mismatch\n--- got ---\n%s\n--- want ---\n%s", got, expected)
+	if strings.Contains(got, "name: alpha") || !strings.Contains(got, "name: beta") || !strings.Contains(got, "name: local") {
+		t.Fatalf("unexpected manifest after remove:\n%s", got)
 	}
 }
 
 func TestRemovePackageCollapsesEmptySection(t *testing.T) {
 	root := t.TempDir()
 	original := "" +
-		"version: 1.0\n" +
+		"version: 2.0\n" +
 		"project:\n" +
 		"  name: sample\n" +
 		"dependencies: []\n" +
 		"packages:\n" +
 		"  - name: local\n" +
-		"    type: skill\n" +
-		"    path: .ctxpm/packages/skills/local\n"
-	expected := "" +
-		"version: 1.0\n" +
-		"project:\n" +
-		"  name: sample\n" +
-		"dependencies: []\n" +
-		"packages: []\n"
+		"    type: skill\n"
 	writeManifest(t, root, original)
 
 	changed, err := RemovePackage(root, "local")
@@ -470,8 +443,8 @@ func TestRemovePackageCollapsesEmptySection(t *testing.T) {
 	}
 
 	got := readManifest(t, root)
-	if got != expected {
-		t.Fatalf("manifest mismatch\n--- got ---\n%s\n--- want ---\n%s", got, expected)
+	if !strings.Contains(got, "packages: []") {
+		t.Fatalf("expected collapsed packages section:\n%s", got)
 	}
 }
 

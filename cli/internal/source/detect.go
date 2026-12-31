@@ -83,7 +83,6 @@ type DetectionInput struct {
 	Layout       string
 	SourceType   string
 	SourcePath   string
-	TargetPath   string
 	Ref          string
 	Entry        string
 	Files        []string
@@ -323,13 +322,9 @@ func buildURLDetection(input DetectionInput, rawURL string) (*DetectionResult, e
 				name = trimExt(path.Base(entry))
 			}
 		}
-		canonical := input.TargetPath
-		if canonical == "" {
-			var err error
-			canonical, err = manifest.DerivedResourcePath(manifest.Resource{Name: name, Type: input.ResourceType, Layout: layout, Entry: entry, Source: &manifest.Source{Type: "url", URL: rawURL}}, "dependency")
-			if err != nil {
-				return nil, err
-			}
+		canonical, err := manifest.DerivedResourcePath(manifest.Resource{Name: name, Type: input.ResourceType, Layout: layout, Entry: entry, Source: &manifest.Source{Type: "url", URL: rawURL}}, "dependency")
+		if err != nil {
+			return nil, err
 		}
 		return &DetectionResult{
 			Name:       name,
@@ -370,13 +365,9 @@ func buildURLDetection(input DetectionInput, rawURL string) (*DetectionResult, e
 	if name == "" {
 		name = trimExt(base)
 	}
-	canonical := input.TargetPath
-	if canonical == "" {
-		var err error
-		canonical, err = manifest.DerivedResourcePath(manifest.Resource{Name: name, Type: input.ResourceType, Layout: layout, Entry: entry, Source: &manifest.Source{Type: "url", URL: rawURL}}, "dependency")
-		if err != nil {
-			return nil, err
-		}
+	canonical, err := manifest.DerivedResourcePath(manifest.Resource{Name: name, Type: input.ResourceType, Layout: layout, Entry: entry, Source: &manifest.Source{Type: "url", URL: rawURL}}, "dependency")
+	if err != nil {
+		return nil, err
 	}
 	return &DetectionResult{
 		Name:       name,
@@ -464,13 +455,9 @@ func inferGitOrArchiveShape(input DetectionInput, rawSourcePath, fallbackName st
 	if name == "" {
 		return resourceShape{}, errors.New("could not infer resource name; specify --name")
 	}
-	canonical := input.TargetPath
-	if canonical == "" {
-		var err error
-		canonical, err = manifest.DerivedResourcePath(manifest.Resource{Name: name, Type: input.ResourceType, Layout: layout, Entry: entry, Source: &manifest.Source{Type: "git", Path: sourcePath}}, "dependency")
-		if err != nil {
-			return resourceShape{}, err
-		}
+	canonical, err := manifest.DerivedResourcePath(manifest.Resource{Name: name, Type: input.ResourceType, Layout: layout, Entry: entry, Source: &manifest.Source{Type: "git", Path: sourcePath}}, "dependency")
+	if err != nil {
+		return resourceShape{}, err
 	}
 	return resourceShape{
 		Layout:     layout,

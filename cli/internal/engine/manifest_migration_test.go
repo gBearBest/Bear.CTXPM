@@ -42,34 +42,34 @@ func TestManifestMigrateEnrollsAllUnpinsRelocatesAndSyncsDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeManifestForTest(t, root, &manifest.Manifest{
-		Version: manifest.CurrentManifestVersion,
-		Project: manifest.Project{Name: "migrate-full"},
-		Agents:  []string{"codex"},
-		Dependencies: []manifest.Resource{{
-			Name:    "reviewer",
-			Type:    "skill",
-			Layout:  manifest.LayoutDir,
-			Path:    ".ctxpm/dependencies/skills/legacy-reviewer",
-			Entry:   "SKILL.md",
-			Version: pinSHA,
-			Source: &manifest.Source{
-				Type:  "git",
-				URL:   "https://unreachable.invalid/repo.git",
-				Path:  "skills/reviewer",
-				Ref:   "main",
-				Entry: "SKILL.md",
-			},
-		}},
-		Packages: []manifest.Resource{{
-			Name:    "local-skill",
-			Type:    "skill",
-			Layout:  manifest.LayoutDir,
-			Path:    ".ctxpm/packages/skills/custom-pkg-dir",
-			Entry:   "SKILL.md",
-			Version: "legacy-version",
-		}},
-	})
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(`version: 1.0
+project:
+  name: migrate-full
+agents:
+  - codex
+dependencies:
+  - name: reviewer
+    type: skill
+    layout: dir
+    path: .ctxpm/dependencies/skills/legacy-reviewer
+    entry: SKILL.md
+    version: `+pinSHA+`
+    source:
+      type: git
+      url: https://unreachable.invalid/repo.git
+      path: skills/reviewer
+      ref: main
+      entry: SKILL.md
+packages:
+  - name: local-skill
+    type: skill
+    layout: dir
+    path: .ctxpm/packages/skills/custom-pkg-dir
+    entry: SKILL.md
+    version: legacy-version
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	app := New(root)
 	before := readFileForTest(t, filepath.Join(root, "ctxpm.yaml"))
@@ -110,7 +110,7 @@ func TestManifestMigrateEnrollsAllUnpinsRelocatesAndSyncsDisk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("manifest.Load() error = %v", err)
 	}
-	if loaded.Version != manifest.GroupedManifestVersion || len(loaded.Agents) != 0 {
+	if loaded.Version != manifest.CurrentManifestVersion || len(loaded.Agents) != 0 {
 		t.Fatalf("loaded manifest = version=%q agents=%v", loaded.Version, loaded.Agents)
 	}
 	if loaded.Dependencies[0].Path != ".ctxpm/dependencies/skills/reviewer" || loaded.Dependencies[0].Version != "" {
@@ -231,18 +231,21 @@ func TestManifestMigratePreflightRejectsRelocationDestinationCollision(t *testin
 		}
 	}
 
-	writeManifestForTest(t, root, &manifest.Manifest{
-		Version: manifest.CurrentManifestVersion,
-		Project: manifest.Project{Name: "collision"},
-		Agents:  []string{"generic"},
-		Packages: []manifest.Resource{{
-			Name:   "my-skill",
-			Type:   "skill",
-			Layout: manifest.LayoutDir,
-			Path:   ".ctxpm/packages/skills/old-dir",
-			Entry:  "SKILL.md",
-		}},
-	})
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(`version: 1.0
+project:
+  name: collision
+agents:
+  - generic
+dependencies: []
+packages:
+  - name: my-skill
+    type: skill
+    layout: dir
+    path: .ctxpm/packages/skills/old-dir
+    entry: SKILL.md
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	before := readFileForTest(t, filepath.Join(root, "ctxpm.yaml"))
 	_, err := New(root).MigrateManifest(context.Background(), ManifestMigrationOptions{To: "2.0"})
@@ -279,14 +282,28 @@ func TestUpdateCtxpmSuggestsManifestMigrationWhenAvailable(t *testing.T) {
 
 	// Case 1: legacy 1.0 manifest with explicit agents and pinned version -> suggests migration.
 	root := t.TempDir()
-	ctxpmDep := bundledCtxpmResource([]string{"codex"}, "v1.2.2")
-	writeManifestForTest(t, root, &manifest.Manifest{
-		Version:      manifest.CurrentManifestVersion,
-		Project:      manifest.Project{Name: "legacy-project"},
-		Agents:       []string{"codex"},
-		Dependencies: []manifest.Resource{ctxpmDep},
-		Packages:     []manifest.Resource{},
-	})
+	if err := os.WriteFile(filepath.Join(root, "ctxpm.yaml"), []byte(`version: 1.0
+project:
+  name: legacy-project
+agents:
+  - codex
+dependencies:
+  - name: ctxpm
+    type: skill
+    layout: dir
+    path: .ctxpm/dependencies/skills/ctxpm
+    entry: SKILL.md
+    source:
+      type: git
+      url: https://github.com/gBearBest/Bear.CTXPM
+      path: resources/skills/ctxpm
+      ref: latest
+      entry: SKILL.md
+    version: v1.2.2
+packages: []
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := New(root).Update(context.Background(), UpdateOptions{Names: []string{"ctxpm"}, CurrentVersion: "v1.2.2"})
 	if err != nil {

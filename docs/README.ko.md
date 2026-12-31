@@ -153,7 +153,7 @@ CTXPM은 AI 리소스를 장기적으로 유지 관리하려는 프로젝트에 
 
 스키마 2.0은 의존성을 소스별로 묶고 그룹의 `type`과 `path: skills/{name}`을
 기본값으로 사용합니다. 각 리소스의 버전(생략 시 유동 `latest`)과 업데이트는 독립적이며 로컬 경로는 자동으로
-생성됩니다. 일반 명령과 새 `init`은 1.0을 유지합니다. 프로젝트 로컬 CLI를 먼저
+생성됩니다. 레거시 스키마 1.0 프로젝트는 프로젝트 로컬 CLI를 먼저
 업데이트하고 `ctxpm manifest capabilities --json`으로 지원 여부를 확인한 뒤
 `ctxpm manifest migrate --to 2.0 --dry-run`으로 변환을 미리 확인하세요.
 변환은 다운로드를 수행하지 않으며, 적용 시 `agents`를 생략(인식된 모든 agent를 등록하고 진입점·호환 심볼릭 링크·`.gitignore` 동기화)하고 의존성 고정을 해제해 생략(`latest`)으로 전환하며 `.ctxpm/state/installed.json`을 초기화하고 비표준 로컬 경로를 스키마 2.0 파생 경로로 재배치합니다.

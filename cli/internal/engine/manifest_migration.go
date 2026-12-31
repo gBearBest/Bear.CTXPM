@@ -48,7 +48,7 @@ func requireProjectSchemaSupport(ctx context.Context, executable, root string) e
 	if err != nil {
 		return err
 	}
-	if schemaVersion == "" || schemaVersion == manifest.CurrentManifestVersion {
+	if schemaVersion == "" || schemaVersion == manifest.LegacyManifestVersion {
 		return nil
 	}
 	_, err = probeManifestSupport(ctx, executable, schemaVersion)
@@ -129,7 +129,7 @@ func (a *App) suggestManifestMigration() *MigrationSuggestion {
 	if err != nil {
 		return nil
 	}
-	if m.Version == manifest.GroupedManifestVersion && bytes.Equal(converted, before) && len(relocations) == 0 {
+	if m.Version == manifest.CurrentManifestVersion && bytes.Equal(converted, before) && len(relocations) == 0 {
 		return nil
 	}
 	var unpinned []string
@@ -140,8 +140,8 @@ func (a *App) suggestManifestMigration() *MigrationSuggestion {
 	}
 	agentsMigrated := len(m.Agents) > 0
 	var parts []string
-	if m.Version != manifest.GroupedManifestVersion {
-		parts = append(parts, fmt.Sprintf("schema %s -> %s", m.Version, manifest.GroupedManifestVersion))
+	if m.Version != manifest.CurrentManifestVersion {
+		parts = append(parts, fmt.Sprintf("schema %s -> %s", m.Version, manifest.CurrentManifestVersion))
 	}
 	if agentsMigrated {
 		parts = append(parts, "enroll all agents by default")
@@ -158,7 +158,7 @@ func (a *App) suggestManifestMigration() *MigrationSuggestion {
 	}
 	return &MigrationSuggestion{
 		Available:      true,
-		TargetSchema:   manifest.GroupedManifestVersion,
+		TargetSchema:   manifest.CurrentManifestVersion,
 		AgentsMigrated: agentsMigrated,
 		Unpinned:       unpinned,
 		Relocations:    len(relocations),
@@ -169,7 +169,7 @@ func (a *App) suggestManifestMigration() *MigrationSuggestion {
 }
 
 func (a *App) MigrateManifest(ctx context.Context, opts ManifestMigrationOptions) (*ManifestMigrationResult, error) {
-	if opts.To != manifest.GroupedManifestVersion {
+	if opts.To != manifest.CurrentManifestVersion {
 		return nil, fmt.Errorf("unsupported migration target %q; use 2.0", opts.To)
 	}
 	m, manifestPath, err := manifest.Load(a.Root)

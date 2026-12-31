@@ -180,10 +180,7 @@ func TestVerifyInstalledCtxpmReleaseRequiresManifestVersion(t *testing.T) {
 	writeManifestForTest(t, root, &manifest.Manifest{
 		Version: manifest.CurrentManifestVersion,
 		Project: manifest.Project{Name: "sample"},
-		Dependencies: []manifest.Resource{{
-			Name: "ctxpm", Type: "skill", Layout: manifest.LayoutDir,
-			Path: ".ctxpm/dependencies/skills/ctxpm", Entry: "SKILL.md", Version: "v1.2.3",
-		}},
+		Dependencies: []manifest.Resource{bundledCtxpmResource(nil, "v1.2.3")},
 		Packages: []manifest.Resource{},
 	})
 	if err := verifyInstalledCtxpmRelease(executable, root, "v1.2.3"); err != nil {
@@ -209,10 +206,7 @@ func TestBundledSkillStatusDetectsUnexpectedDirectory(t *testing.T) {
 	writeManifestForTest(t, root, &manifest.Manifest{
 		Version: manifest.CurrentManifestVersion,
 		Project: manifest.Project{Name: "sample"},
-		Dependencies: []manifest.Resource{{
-			Name: "ctxpm", Type: "skill", Layout: manifest.LayoutDir,
-			Path: ".ctxpm/dependencies/skills/ctxpm", Entry: "SKILL.md", Version: "v1.2.3",
-		}},
+		Dependencies: []manifest.Resource{bundledCtxpmResource(nil, "v1.2.3")},
 		Packages: []manifest.Resource{},
 	})
 	if err := os.MkdirAll(filepath.Join(resourceRoot, "obsolete", "nested"), 0o755); err != nil {
