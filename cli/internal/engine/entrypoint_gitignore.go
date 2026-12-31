@@ -82,13 +82,14 @@ func migrateEntrypointGitignore(root string, rules map[string]bool) (bool, error
 // ignore rules that still prevent an untracked entrypoint from being added.
 func entrypointCommitGuidance(root string, m *manifest.Manifest) []string {
 	paths := []string{manifest.CanonicalEntrypointSourceFile(), manifest.CanonicalEntrypointFile()}
+	paths = append(paths, manifest.BootstrapWrapperFiles()...)
 	for _, agent := range entrypointAgents(m) {
 		if name := manifest.EntrypointFile(agent); name != "" {
 			paths = append(paths, name)
 		}
 	}
 	paths = dedupe(paths)
-	warnings := []string{"Commit the managed entrypoint and root aliases: " + strings.Join(paths, ", ")}
+	warnings := []string{"Commit the managed entrypoint, bootstrap wrappers, and root aliases: " + strings.Join(paths, ", ")}
 	for _, path := range paths {
 		if _, err := os.Lstat(filepath.Join(root, path)); err == nil && ignoredEntrypoint(root, path) {
 			warnings = append(warnings, "Git ignores "+path+"; inspect .gitignore and Git exclude rules before committing")

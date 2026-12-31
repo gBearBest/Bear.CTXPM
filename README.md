@@ -68,6 +68,8 @@ project/
   ctxpm.yaml
   .ctxpm/
     AGENTS.md
+    ctxpm
+    ctxpm.cmd
     dependencies/
       skills/
       rules/
@@ -93,6 +95,7 @@ Where:
 - `.ctxpm/dependencies/`: the workspace for external resources, which should be ignored by default in `.gitignore`.
 - `.ctxpm/packages/`: the directory for project-local resources, which should be committed to version control by default.
 - `.ctxpm/AGENTS.md`: the canonical managed entrypoint file where content is stored.
+- `.ctxpm/ctxpm` and `.ctxpm/ctxpm.cmd`: tracked bootstrap wrapper scripts (POSIX and Windows) that run the project-local CLI when present, fall back to a global `ctxpm` on `PATH`, or silently download and SHA-256-verify the release configured by the `ctxpm` dependency's `version` field (defaulting to `latest`). Commit them along with `.ctxpm/AGENTS.md`, `ctxpm.yaml`, and the root entrypoint symlinks.
 - Root entrypoint filenames (`AGENTS.md`, `CLAUDE.md`, etc.): symlinks pointing directly to `.ctxpm/AGENTS.md`; created and repaired by `ctxpm install`; commit them to Git along with `.ctxpm/AGENTS.md` and `ctxpm.yaml`.
 
 ## Design Principles
@@ -117,7 +120,7 @@ When an AI takes over a CTXPM project, it is recommended to follow this workflow
 5. Maintain the managed `ctxpm` block in `.ctxpm/AGENTS.md` and keep any agent-specific root entrypoint symlinks pointing to it.
 6. When an operation cannot be completed safely, report the issue and provide organization suggestions.
 
-Commit `.ctxpm/AGENTS.md`, `ctxpm.yaml`, and the root entrypoint symlinks so a fresh clone can read the instructions before dependencies are restored. On Windows or another environment where Git checks out symlinks as plain files (`core.symlinks=false`), enable symlink support and the necessary operating system permissions, then check out the repository again. Use `ctxpm doctor` to inspect the result. Existing projects may need to remove old entrypoint ignore rules and commit their links; a project locked to an older ctxpm release may keep the old behavior until upgraded.
+Commit `.ctxpm/AGENTS.md`, `.ctxpm/ctxpm`, `.ctxpm/ctxpm.cmd`, `ctxpm.yaml`, and the root entrypoint symlinks so a fresh clone can read the instructions and bootstrap `ctxpm` before dependencies are restored. On Windows or another environment where Git checks out symlinks as plain files (`core.symlinks=false`), enable symlink support and the necessary operating system permissions, then check out the repository again. Use `ctxpm doctor` to inspect the result. Existing projects may need to remove old entrypoint ignore rules and commit their links; a project locked to an older ctxpm release may keep the old behavior until upgraded.
 
 After creating or repairing an entrypoint, ctxpm removes its exact root-anchored ignore rule (for example `/AGENTS.md`) so it can be committed. Broader or externally configured ignore rules are left in place and reported for review.
 
@@ -127,7 +130,7 @@ After creating or repairing an entrypoint, ctxpm removes its exact root-anchored
 
 For GitHub resources, ctxpm can use existing GitHub CLI or Git credentials when checking for updates. Git must also have read access to install private resources.
 
-`ctxpm init` and `ctxpm install` configure repository-local hooks by default. They run `ctxpm install` after checkout, merge-based pull, rebase, and rebase-based pull. A clone does not carry ctxpm’s repository-local hook configuration, so run `ctxpm install` after cloning to restore dependencies and configure hooks. Git may run hooks provided independently by templates or global configuration. Existing custom hook paths are left unchanged. `ctxpm doctor` reports entrypoint and hook state, while `ctxpm install` repairs hooks. The hooks are non-blocking.
+`ctxpm init` and `ctxpm install` configure repository-local hooks by default. They run `ctxpm install` after checkout, merge-based pull, rebase, and rebase-based pull. A clone does not carry ctxpm’s repository-local hook configuration, so run `.ctxpm/ctxpm install` (or `.ctxpm\ctxpm.cmd install` on Windows) after cloning to restore dependencies and configure hooks. Git may run hooks provided independently by templates or global configuration. Existing custom hook paths are left unchanged. `ctxpm doctor` reports entrypoint, bootstrap wrapper, and hook state, while `ctxpm install` repairs hooks and wrappers. The hooks are non-blocking.
 
 ## Non-goals in v0.1
 

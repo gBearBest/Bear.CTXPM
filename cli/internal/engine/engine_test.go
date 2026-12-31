@@ -3035,7 +3035,7 @@ func TestCheckUpdatesReportsCtxpmAsUnifiedDependency(t *testing.T) {
 		t.Fatalf("ctxpm should be reported as one unified dependency: %+v", result.Dependencies)
 	}
 	ctxpm := result.Dependencies[0]
-	if ctxpm.CurrentVersion != "v0.9.0" || ctxpm.LatestVersion != "v1.0.0" || ctxpm.Status != "update_available" || len(ctxpm.Components) != 3 {
+	if ctxpm.CurrentVersion != "v0.9.0" || ctxpm.LatestVersion != "v1.0.0" || ctxpm.Status != "update_available" || len(ctxpm.Components) != 4 {
 		t.Fatalf("CheckUpdates() ctxpm = %+v", ctxpm)
 	}
 }
@@ -3096,7 +3096,7 @@ func TestCheckUpdatesRechecksLocalSelfBundleWhenRemoteResultIsCached(t *testing.
 		Dependencies: []DependencyUpdate{{
 			Name: "ctxpm", Type: "skill", Path: ".ctxpm/dependencies/skills/ctxpm", SourceType: "release",
 			Status: "up_to_date", CurrentVersion: "v1.0.0", LatestVersion: "v1.0.0",
-			Components: []CtxpmReleaseComponentCheck{{Name: "cli", Status: "up_to_date"}, {Name: "skill", Status: "up_to_date"}, {Name: "entrypoint", Status: "up_to_date"}},
+			Components: []CtxpmReleaseComponentCheck{{Name: "cli", Status: "up_to_date"}, {Name: "skill", Status: "up_to_date"}, {Name: "entrypoint", Status: "up_to_date"}, {Name: "wrapper", Status: "up_to_date"}},
 		}},
 	}); err != nil {
 		t.Fatal(err)

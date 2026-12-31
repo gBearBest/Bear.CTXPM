@@ -730,6 +730,31 @@ func ManagedEntrypoint() string {
 	return managedEntrypointTemplate
 }
 
+// BootstrapWrapperFile returns the path to the tracked POSIX bootstrap wrapper.
+func BootstrapWrapperFile() string {
+	return ".ctxpm/ctxpm"
+}
+
+// BootstrapWrapperWindowsFile returns the path to the tracked Windows bootstrap wrapper.
+func BootstrapWrapperWindowsFile() string {
+	return ".ctxpm/ctxpm.cmd"
+}
+
+// BootstrapWrapperFiles returns all tracked bootstrap wrapper paths.
+func BootstrapWrapperFiles() []string {
+	return []string{BootstrapWrapperFile(), BootstrapWrapperWindowsFile()}
+}
+
+// BootstrapWrapperPOSIX returns the embedded POSIX bootstrap wrapper script.
+func BootstrapWrapperPOSIX() string {
+	return bootstrapWrapperPOSIXTemplate
+}
+
+// BootstrapWrapperWindows returns the embedded Windows bootstrap wrapper script.
+func BootstrapWrapperWindows() string {
+	return bootstrapWrapperWindowsTemplate
+}
+
 func (m *Manifest) HasResource(name string) bool {
 	for _, dep := range m.Dependencies {
 		if dep.Name == name {

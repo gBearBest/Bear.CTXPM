@@ -26,7 +26,7 @@ ctxpm --version
 
 ## init
 
-Initialize the current directory as a CTXPM project. Creates `ctxpm.yaml`, `.ctxpm/AGENTS.md`, root-level entrypoint symlinks, `.gitignore` rules, and installs the bundled `ctxpm` skill.
+Initialize the current directory as a CTXPM project. Creates `ctxpm.yaml`, `.ctxpm/AGENTS.md`, the tracked bootstrap wrappers (`.ctxpm/ctxpm` and `.ctxpm/ctxpm.cmd`), root-level entrypoint symlinks, `.gitignore` rules, and installs the bundled `ctxpm` skill.
 
 ```
 ctxpm init [--agent <profile>] [--project-name <name>] [--force] [--dry-run]
@@ -114,7 +114,7 @@ Safe, read-only. Run after manual edits to `ctxpm.yaml` or after filesystem chan
 
 ## install
 
-Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Pinned dependencies restore their exact recorded `version`; dependencies with omitted `version` or `version: latest` check upstream and sync to the latest revision while keeping `ctxpm.yaml` unchanged. For the registered `ctxpm` dependency, `install` resolves and syncs the target Release first (pinned tag or latest stable Release when `version` is omitted or `latest`) and re-execs the updated project-local CLI before syncing dependencies, `.ctxpm/AGENTS.md`, compatibility links, and Git hooks.
+Install all dependencies declared in `ctxpm.yaml`, repair compatibility symlinks, keep the tracked bootstrap wrappers (`.ctxpm/ctxpm` and `.ctxpm/ctxpm.cmd`) up to date, and prune stale or orphaned symlinks pointing into `.ctxpm/`. Pinned dependencies restore their exact recorded `version`; dependencies with omitted `version` or `version: latest` check upstream and sync to the latest revision while keeping `ctxpm.yaml` unchanged. For the registered `ctxpm` dependency, `install` resolves and syncs the target Release first (pinned tag or latest stable Release when the `ctxpm` dependency's `version` field is omitted or `latest`) and re-execs the updated project-local CLI before syncing dependencies, `.ctxpm/AGENTS.md`, bootstrap wrappers, compatibility links, and Git hooks.
 
 ```
 ctxpm install [--type <type>] [--only <name>] [--force] [--dry-run] [--json]
@@ -142,11 +142,11 @@ When installing a parent with `--only` or `--type`, nested dependencies outside 
 ctxpm doctor [--json]
 ```
 
-A clone does not carry ctxpm's repository-local hook configuration, so run `ctxpm install` after cloning to restore locked dependencies and configure hooks. Git can run hooks installed independently through templates or global configuration during clone. ctxpm refuses to replace a different configured hook path or an existing non-ctxpm hook file. The hooks remain non-blocking: an unavailable CLI or failed dependency restore prints a diagnostic but does not fail the Git operation.
+A clone does not carry ctxpm's repository-local hook configuration, so run `.ctxpm/ctxpm install` (or `.ctxpm\ctxpm.cmd install` on Windows) after cloning to restore locked dependencies and configure hooks. Git can run hooks installed independently through templates or global configuration during clone. ctxpm refuses to replace a different configured hook path or an existing non-ctxpm hook file. The hooks remain non-blocking: an unavailable CLI or failed dependency restore prints a diagnostic but does not fail the Git operation.
 
-Commit `.ctxpm/AGENTS.md` and the root entrypoint symlinks along with `ctxpm.yaml`. On systems that check out Git symlinks as plain files (for example, Windows with `core.symlinks=false`), an agent cannot read the shared instructions through those files. Enable symlink support and the necessary OS permissions, then check out the repository again; use `ctxpm doctor` to inspect the result. Existing projects may need to remove old entrypoint ignore rules and commit their links. A project locked to an older ctxpm release may retain the older behavior until upgraded.
+Commit `.ctxpm/AGENTS.md`, `.ctxpm/ctxpm`, `.ctxpm/ctxpm.cmd`, and the root entrypoint symlinks along with `ctxpm.yaml`. On systems that check out Git symlinks as plain files (for example, Windows with `core.symlinks=false`), an agent cannot read the shared instructions through those files. Enable symlink support and the necessary OS permissions, then check out the repository again; use `ctxpm doctor` to inspect the result. Existing projects may need to remove old entrypoint ignore rules and commit their links. A project locked to an older ctxpm release may retain the older behavior until upgraded.
 
-The command also checks the managed root entrypoint topology (`.ctxpm/AGENTS.md` is the single source of truth and root-level entrypoint filenames such as `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` are symlinks) and flags any dangling or orphaned compatibility symlinks pointing into `.ctxpm/`. Safe, read-only. Run to diagnose drift before `ctxpm install`.
+The command also checks the managed root entrypoint topology (`.ctxpm/AGENTS.md` is the single source of truth and root-level entrypoint filenames such as `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` are symlinks), verifies that the tracked bootstrap wrappers (`.ctxpm/ctxpm` and `.ctxpm/ctxpm.cmd`) are present, up to date, executable (`.ctxpm/ctxpm`), and not ignored by Git, and flags any dangling or orphaned compatibility symlinks pointing into `.ctxpm/`. Safe, read-only. Run to diagnose drift before `ctxpm install`.
 
 ---
 
@@ -183,7 +183,7 @@ Always run `detect` first and confirm the candidate list with the user before ru
 
 ## check-updates
 
-Check whether dependencies have upstream updates. The single `ctxpm` result represents its complete release unit and includes component status for the CLI, bundled skill, and managed entrypoint.
+Check whether dependencies have upstream updates. The single `ctxpm` result represents its complete release unit and includes component status for the CLI, bundled skill, managed entrypoint, and bootstrap wrappers.
 
 ```
 ctxpm check-updates [--force] [--json]

@@ -221,6 +221,7 @@ func (a *App) checkCtxpmReleaseLocal(currentVersion string) *CtxpmReleaseCheck {
 			{Name: "cli", Status: a.projectLocalCLIStatus()},
 			{Name: "skill", Status: a.bundledSkillStatus(currentVersion)},
 			{Name: "entrypoint", Status: a.bundledEntrypointStatus()},
+			{Name: "wrapper", Status: a.bundledWrapperStatus()},
 		},
 	}
 	for _, component := range result.Components {

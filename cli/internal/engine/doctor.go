@@ -11,6 +11,7 @@ type DoctorResult struct {
 	OK                 bool                            `json:"ok"`
 	Issues             []string                        `json:"issues,omitempty"`
 	Entrypoint         *EntrypointDoctorResult         `json:"entrypoint,omitempty"`
+	BootstrapWrapper   *BootstrapWrapperDoctorResult   `json:"bootstrap_wrapper,omitempty"`
 	CompatibilityLinks *CompatibilityLinksDoctorResult `json:"compatibility_links,omitempty"`
 	GitHooks           *HooksResult                    `json:"git_hooks,omitempty"`
 }
@@ -33,6 +34,16 @@ func (a *App) Doctor(ctx context.Context) (*DoctorResult, error) {
 	}
 	result := &DoctorResult{Entrypoint: entrypoint, OK: entrypoint.OK}
 	result.Issues = append(result.Issues, entrypoint.Issues...)
+
+	wrapperIssues := validateBootstrapWrappers(a.Root)
+	result.BootstrapWrapper = &BootstrapWrapperDoctorResult{
+		OK:     len(wrapperIssues) == 0,
+		Issues: wrapperIssues,
+	}
+	if len(wrapperIssues) > 0 {
+		result.OK = false
+		result.Issues = append(result.Issues, wrapperIssues...)
+	}
 
 	m, _, err := manifest.Load(a.Root)
 	if err != nil {

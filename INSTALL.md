@@ -169,6 +169,8 @@ project/
   ctxpm.yaml
   .ctxpm/
     AGENTS.md
+    ctxpm
+    ctxpm.cmd
     dependencies/
       skills/
       rules/
@@ -211,7 +213,7 @@ Follow these steps in order. Do not skip steps.
 
 Before migrating resources, try to install or prepare the companion `ctxpm` CLI.
 
-For a cloned project, follow the managed entrypoint's recovery flow. After confirmation, use the official installer with `--scope project --version <locked-tag>` to install and verify the locked release, then run `ctxpm install` to restore its embedded skill and other dependencies. If the lock cannot be restored, report the blocker without changing it.
+For a cloned project, run `.ctxpm/ctxpm install` (or `.ctxpm\ctxpm.cmd install` on Windows). The tracked wrapper executes the project-local CLI when present, falls back to a global `ctxpm` on `PATH`, or silently downloads and SHA-256-verifies the configured `ctxpm` release (from the `ctxpm` dependency's `version` field in `ctxpm.yaml` — not the top-level manifest schema `version`; defaults to `latest` when omitted or `latest`) before restoring its embedded skill, dependencies, and hooks. If the tracked bootstrap wrapper itself is unavailable, use a global `ctxpm` on `PATH` or run the official installer with `--scope project` (passing `--version <tag>` when the `ctxpm` dependency's `version` field is pinned) and then run `ctxpm install`. If a pinned lock cannot be restored, report the blocker without changing it.
 
 Recommended order:
 

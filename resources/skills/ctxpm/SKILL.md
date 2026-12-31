@@ -104,9 +104,9 @@ For multi-file URL or archive resources, compute the version from the full direc
 
 ## Preferred CLI Workflow
 
-In this project, `ctxpm` refers to `.ctxpm/dependencies/skills/ctxpm/cli/ctxpm`, relative to the project root.
+In this project, `ctxpm` refers to `.ctxpm/ctxpm` (or `.ctxpm/ctxpm.cmd` on Windows), relative to the project root. The tracked wrapper executes `.ctxpm/dependencies/skills/ctxpm/cli/ctxpm` when present, falls back to a global `ctxpm` on `PATH`, or silently downloads and SHA-256-verifies the configured `ctxpm` release (from the `ctxpm` dependency's `version` field in `ctxpm.yaml`, not the top-level manifest schema `version`; defaults to `latest` when omitted or `latest`).
 
-If the project-local CLI is unavailable, follow the managed entrypoint's recovery instructions.
+If the bootstrap wrapper itself is unavailable, follow the managed entrypoint's recovery instructions.
 
 When the companion CLI is available, prefer it for routine lifecycle operations:
 
@@ -182,7 +182,7 @@ packages:
     entry: MEMORY.md
 ```
 
-Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root-level agent entrypoint filenames (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, `GEMINI.md`, etc.) are symlinks pointing directly to `.ctxpm/AGENTS.md`. Commit the canonical source file and the root-level entrypoint symlinks for the declared agents to Git. Their relative targets allow a fresh clone to expose the instructions before installing dependencies. Other derived resource compatibility links remain ignored.
+Use `.ctxpm/AGENTS.md` as the canonical managed entrypoint source file. All root-level agent entrypoint filenames (`AGENTS.md`, `CLAUDE.md`, `ANTIGRAVITY.md`, `GEMINI.md`, etc.) are symlinks pointing directly to `.ctxpm/AGENTS.md`. Commit `.ctxpm/AGENTS.md`, the tracked bootstrap wrappers (`.ctxpm/ctxpm` and `.ctxpm/ctxpm.cmd`), and the root-level entrypoint symlinks for the declared agents to Git. Their relative targets and self-bootstrapping wrappers allow a fresh clone to expose the instructions and restore dependencies cleanly. Other derived resource compatibility links remain ignored.
 
 ## Lifecycle Rules
 

@@ -238,12 +238,20 @@ func (a *App) Init(opts InitOptions) (*InitResult, error) {
 
 	entrypointFile := filepath.Join(a.Root, manifest.CanonicalEntrypointSourceFile())
 	files = append(files, entrypointFile)
+	for _, wrapperRel := range manifest.BootstrapWrapperFiles() {
+		files = append(files, filepath.Join(a.Root, filepath.FromSlash(wrapperRel)))
+	}
 	if !opts.DryRun {
 		entrypointFiles, err := syncManagedEntrypoints(a.Root, m, opts.Force)
 		if err != nil {
 			return nil, err
 		}
 		files = append(files, entrypointFiles...)
+		wrapperFiles, err := syncBootstrapWrappers(a.Root)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, wrapperFiles...)
 	}
 
 	currentCtxpmVersion := currentCtxpmManifestVersion(opts.CurrentVersion)
@@ -1143,6 +1151,9 @@ func (a *App) Install(ctx context.Context, opts InstallOptions) (*InstallResult,
 	}
 	if !opts.DryRun && shouldSyncEntrypointFromActiveCLI(m, currentCtxpmVersion, opts.BundledCtxpmRelease, ctxpmReleaseTarget) {
 		if _, err := syncManagedEntrypoints(a.Root, m, true); err != nil {
+			return nil, err
+		}
+		if _, err := syncBootstrapWrappers(a.Root); err != nil {
 			return nil, err
 		}
 	}

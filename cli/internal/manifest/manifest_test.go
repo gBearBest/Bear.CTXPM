@@ -18,6 +18,10 @@ func TestManagedEntrypointPreservesBootstrapContract(t *testing.T) {
 		"run `ctxpm check-updates` when `update_policy` says the check is enabled and due",
 		"Keep non-actionable results silent.",
 		"Get user confirmation before `ctxpm update` or `ctxpm migrate`",
+		".ctxpm/ctxpm",
+		".ctxpm/ctxpm.cmd",
+		"`ctxpm` dependency's `version` field",
+		"not the top-level manifest schema `version`",
 	} {
 		if !strings.Contains(entrypoint, want) {
 			t.Errorf("ManagedEntrypoint() does not contain %q", want)
